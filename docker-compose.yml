@@ -1,0 +1,29 @@
+# 觅络 Milo：docker compose up -d --build
+#
+# 变量来自同目录的 .env（cp .env.example .env 后修改）。
+# 注意：容器内数据目录固定为 /data（覆盖 .env 里的 MILO_DATA_DIR），
+# 宿主机端口取 .env 的 PORT（默认 3000）。
+
+services:
+  milo:
+    build: .
+    image: milo:latest
+    container_name: milo
+    restart: unless-stopped
+    ports:
+      - "${PORT:-3000}:3000"
+    environment:
+      HOST: 0.0.0.0
+      PORT: 3000
+      MILO_DATA_DIR: /data
+      MILO_ACCESS_PASSWORD: ${MILO_ACCESS_PASSWORD:-}
+      MILO_TRUSTED_PROXY_CIDRS: ${MILO_TRUSTED_PROXY_CIDRS:-}
+      MILO_BLOCK_PRIVATE_TARGETS: ${MILO_BLOCK_PRIVATE_TARGETS:-}
+    volumes:
+      # 命名卷：开箱即用，数据在 `docker volume inspect milo_milo-data` 所示路径
+      - milo-data:/data
+      # 想直接看到文件就改用绑定挂载（需先 sudo mkdir -p ./data && sudo chown 1000:1000 ./data）：
+      # - ./data:/data
+
+volumes:
+  milo-data:

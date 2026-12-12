@@ -24,6 +24,15 @@ const nextConfig: NextConfig = {
   reactStrictMode: true,
   // 关闭开发模式左下角的 Next.js 悬浮标（Next 16 的写法：devIndicators: false）
   devIndicators: false,
+  // 额外产出 .next/standalone（自带 server.js 与追踪到的最小依赖），
+  // 供 Docker 运行阶段使用：不必把完整 node_modules 塞进镜像。
+  // 本机 npm start / next start 行为不变。
+  output: "standalone",
+  // 帮助页在运行期用 fs 读取 lib/adapters/<id>/README.md，
+  // 这类非 import 的文件不会被自动追踪，需要显式声明才会进 standalone。
+  outputFileTracingIncludes: {
+    "/help": ["./lib/adapters/**/*.md"],
+  },
   // 开发服务器默认只允许 localhost 来源，用局域网 IP 打开时会被拦截成白屏。
   // 这里在启动时读取本机网卡地址，Windows / Linux 都适用，无需硬编码 IP。
   allowedDevOrigins: [...new Set(["localhost", "127.0.0.1", "0.0.0.0", "*.local", ...lanAddresses(), ...extraOrigins])],

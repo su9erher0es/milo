@@ -48,9 +48,100 @@ Windows 可以直接双击 `start.cmd`（没有构建产物时会自动先构建
 cp .env.example .env
 ```
 
-## Ubuntu 部署
+## Docker 部署（Ubuntu）
 
-以下步骤以 Ubuntu 22.04 / 24.04 为例，假设部署到 `/opt/milo`。
+仓库自带 `Dockerfile`、`.dockerignore`、`docker-compose.yml`。镜像里已包含生产构建产物与依赖，服务器上不需要安装 Node.js。容器内固定监听 3000、数据目录为 `/data`。
+
+### 1. 安装 Docker
+
+```bash
+curl -fsSL https://get.docker.com | sudo sh
+sudo usermod -aG docker "$USER"    # 重新登录后生效
+docker version
+```
+
+如果 `docker build` 拉取基础镜像很慢或超时（国内网络常见），先给 Docker 配置镜像加速，再重启服务：
+
+```bash
+sudo tee /etc/docker/daemon.json >/dev/null <<'EOF'
+{ "registry-mirrors": ["https://<你的加速器地址>"] }
+EOF
+sudo systemctl restart docker
+```
+
+### 2. 准备代码与配置
+
+```bash
+sudo mkdir -p /opt/milo
+sudo chown "$USER":"$USER" /opt/milo
+# 把项目复制到 /opt/milo（git clone 或 rsync 均可）
+cd /opt/milo
+cp .env.example .env
+nano .env      # 至少设置 MILO_ACCESS_PASSWORD
+```
+
+说明：
+
+- 宿主机端口取 `.env` 里的 `PORT`（默认 3000，映射到容器内 3000）。
+- `.env` 里的 `MILO_DATA_DIR` 在容器里不生效，容器内固定 `/data`，由卷挂载提供。
+- `HOST` 同样固定为 `0.0.0.0`（容器内必须如此，对外暴露与否由端口映射与防火墙决定）。
+
+### 3. 构建并启动
+
+```bash
+docker compose up -d --build
+docker compose ps          # STATUS 出现 (healthy) 表示自检通过
+docker compose logs -f
+```
+
+浏览器打开 `http://<服务器IP>:3000`，能加载工作台即部署成功。镜像自带 `HEALTHCHECK`，会定时请求公开接口 `/api/auth/status`。
+
+### 4. 数据与备份
+
+默认用命名卷 `milo_milo-data` 保存 `subscriptions.json` 与 `auth-sessions.json`：
+
+```bash
+docker volume inspect milo_milo-data --format '{{ .Mountpoint }}'
+
+# 备份
+docker run --rm -v milo_milo-data:/data -v "$PWD":/backup alpine \
+  tar -czf /backup/milo-data-$(date +%F).tar.gz -C /data .
+```
+
+想直接在宿主机目录里看到这些文件，把 `docker-compose.yml` 的卷改成绑定挂载（容器以 uid 1000 的 `node` 用户运行，目录属主必须匹配）：
+
+```yaml
+    volumes:
+      - ./data:/data
+```
+
+```bash
+mkdir -p ./data && sudo chown 1000:1000 ./data
+```
+
+### 5. 反向代理
+
+通过端口映射访问时，容器内看到的客户端地址是 Docker 网关（默认 `172.17.0.1`），不是 `127.0.0.1`。
+
+- 直接用 `http://<服务器IP>:3000` 访问：无需额外配置，`MILO_TRUSTED_PROXY_CIDRS` 留空即可。
+- 用 Nginx / Caddy 做 HTTPS 反代：把 `ports` 改成 `"127.0.0.1:3000:3000"` 只监听本机，并按需把 Docker 桥接网段填进 `MILO_TRUSTED_PROXY_CIDRS`（例如 `172.16.0.0/12`），否则登录限流会把所有来源聚合成同一个桶（功能正常，只是限流粒度变粗）。
+
+### 6. 更新与停止
+
+```bash
+cd /opt/milo
+git pull                     # 或重新同步代码
+docker compose up -d --build # 重新构建并平滑替换容器
+
+docker compose stop          # 停止（保留容器与数据卷）
+docker compose down          # 删除容器（命名卷不会被删除）
+```
+
+容器只跑生产模式（`node scripts/serve.mjs start`），不会执行 `next dev` 或构建。
+
+## Ubuntu 部署（直接跑 Node）
+
+以下步骤以 Ubuntu 22.04 / 24.04 为例，假设部署到 `/opt/milo`。**已用 Docker 部署可跳过本节。**
 
 ### 1. 安装 Node.js
 
@@ -239,4 +330,7 @@ proxy.ts             全局请求代理：按 MILO_ACCESS_PASSWORD 做访问控�
 scripts/serve.mjs    跨平台启动器（读取 .env、决定 HOST / PORT / 数据目录）
 start.sh             生产模式启动脚本（Linux / macOS）
 start.cmd dev.cmd    Windows 启动脚本
+Dockerfile           生产镜像（多阶段构建）
+docker-compose.yml   容器编排（端口 / 口令 / 数据卷）
+.dockerignore        构建上下文忽略项
 ```
