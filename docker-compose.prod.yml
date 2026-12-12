@@ -1,0 +1,25 @@
+# 直接用 Docker Hub 上的发布镜像运行：服务器上不需要源码、不需要构建
+#   cp .env.example .env   # 设置 MILO_ACCESS_PASSWORD（可选，留空则不鉴权）
+#   docker compose -f docker-compose.prod.yml up -d
+# 更新：docker pull su9erher0es/milo:latest && docker compose -f docker-compose.prod.yml up -d
+
+services:
+  milo:
+    image: su9erher0es/milo:latest
+    container_name: milo
+    restart: unless-stopped
+    ports:
+      # 宿主机端口取 .env 的 PORT，容器内固定 3000
+      - "${PORT:-3000}:3000"
+    environment:
+      MILO_ACCESS_PASSWORD: ${MILO_ACCESS_PASSWORD:-}
+      MILO_TRUSTED_PROXY_CIDRS: ${MILO_TRUSTED_PROXY_CIDRS:-}
+      MILO_BLOCK_PRIVATE_TARGETS: ${MILO_BLOCK_PRIVATE_TARGETS:-}
+    volumes:
+      # 命名卷：开箱即用
+      - milo-data:/data
+      # 想直接看到文件就改用绑定挂载（需先 sudo mkdir -p ./data && sudo chown 1000:1000 ./data）：
+      # - ./data:/data
+
+volumes:
+  milo-data:
