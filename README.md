@@ -137,7 +137,7 @@ docker compose stop          # 停止（保留容器与数据卷）
 docker compose down          # 删除容器（命名卷不会被删除）
 ```
 
-容器只跑生产模式（`node scripts/serve.mjs start`），不会执行 `next dev` 或构建。
+容器跑的是 Next 的 standalone 产物（`node server.js`），只带追踪到的最小依赖，不会执行 `next dev` 或构建；本机 `npm start`（`scripts/serve.mjs` + `next start`）不受影响。
 
 ## Ubuntu 部署（直接跑 Node）
 
