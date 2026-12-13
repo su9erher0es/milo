@@ -39,8 +39,8 @@ function siteEntry(site: Site, apiBase: string) {
     name: category.name,
     alias: category.alias.trim(),
     hidden: category.hidden,
-    // 合并项：成员 id 交给本机转发去并行取各分类列表
-    ...(category.group && category.group.length > 0 ? { group: category.group } : {}),
+    // 分类层级：上游缺 type_pid 时按 0（顶级）处理，转发层补 class 时沿用
+    pid: category.pid ?? "0",
   }));
   const payload = encodeBase64Url(
     JSON.stringify({ api: site.api, format: site.apiFormat, categories: rules }),

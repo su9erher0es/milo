@@ -20,7 +20,6 @@ export type BackupFile = {
 export type BackupSummary = {
   sites: number;
   categories: number;
-  merged: number;
   guides: number;
   jarUrl: string;
   exportedAt: string;
@@ -52,14 +51,9 @@ export function backupFileName(prefix = "milo-配置备份"): string {
 
 export function summarize(store: Store, exportedAt: string): BackupSummary {
   const categories = store.sites.reduce((sum, site) => sum + site.categories.length, 0);
-  const merged = store.sites.reduce(
-    (sum, site) => sum + site.categories.filter((category) => (category.group?.length ?? 0) > 0).length,
-    0,
-  );
   return {
     sites: store.sites.length,
     categories,
-    merged,
     guides: store.guides.length,
     jarUrl: store.settings.jarUrl,
     exportedAt,

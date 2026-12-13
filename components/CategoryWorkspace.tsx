@@ -9,18 +9,14 @@ import {
   apiOrigin,
   categoriesFromHomepage,
   classesFromText,
-  isMergeCategory,
   mergeCategories,
-  mergeCategoriesInto,
   resetCategories,
   restoreDefaultOrder,
   siteNameFromApi,
-  unmergeCategory,
-  videosFromText,
   type RawCategory,
 } from "@/lib/maccms";
+import { looksLikeXml, parseMaccmsXml } from "@/lib/maccms-xml";
 import { proxyFetch } from "@/lib/proxy";
-import { mapWithConcurrency } from "@/lib/concurrency";
 import type { ApiFormat, Category, Site } from "@/lib/types";
 
 type Props = {
@@ -32,6 +28,28 @@ type Props = {
 
 type Notice = { tone: "ok" | "error"; text: string } | null;
 
+/**
+ * 严格解析分类列表响应：只有拿到结构完整的空 list 才算「无数据」；
+ * 解析不开、结构不对（例如接口报错页）都按异常处理，避免把故障误判成空分类。
+ */
+function parseVideoList(text: string): { status: "ok" | "empty" | "abnormal"; count: number } {
+  if (looksLikeXml(text)) {
+    const data = parseMaccmsXml(text);
+    if (!data) return { status: "abnormal", count: 0 };
+    return { status: data.list.length > 0 ? "ok" : "empty", count: data.list.length };
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return { status: "abnormal", count: 0 };
+  }
+  const list = parsed && typeof parsed === "object" ? (parsed as { list?: unknown }).list : null;
+  if (!Array.isArray(list)) return { status: "abnormal", count: 0 };
+  return { status: list.length > 0 ? "ok" : "empty", count: list.length };
+}
+
 export default function CategoryWorkspace({ site, onUpdate, onRename, onRemove }: Props) {
   const [busy, setBusy] = useState(false);
   const [nameDraft, setNameDraft] = useState(site?.name ?? "");
@@ -39,12 +57,19 @@ export default function CategoryWorkspace({ site, onUpdate, onRename, onRemove }
   const [homeDraft, setHomeDraft] = useState(site?.homepage ?? "");
   const [notice, setNotice] = useState<Notice>(null);
   const [health, setHealth] = useState<Record<string, CategoryHealth>>({});
-  const [picked, setPicked] = useState<string[]>([]);
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [stopping, setStopping] = useState(false);
   const stopRef = useRef(false);
   const timer = useRef<number | null>(null);
   const siteId = site?.id ?? "";
+  // 最近一次渲染的站点，异步检测结束后用它写配置，避免覆盖切换后的新状态
+  const latestSite = useRef<Site | null>(site);
+  // 「隐藏空分类」这一次自动隐藏的分类 id，只用于按钮切换状态与恢复
+  const [autoHidden, setAutoHidden] = useState<string[]>([]);
+
+  useEffect(() => {
+    latestSite.current = site;
+  }, [site]);
 
   useEffect(() => {
     setNameDraft(site?.name ?? "");
@@ -52,12 +77,17 @@ export default function CategoryWorkspace({ site, onUpdate, onRename, onRemove }
     setHomeDraft(site?.homepage ?? "");
     setNotice(null);
     setHealth({});
-    setPicked([]);
     setProgress(null);
+    setAutoHidden([]);
     stopRef.current = true;
     // 只在切换站点时重置草稿；保存后草稿本身会同步成新值，避免清掉保存反馈
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [siteId]);
+
+  // 重新抓取分类后这批自动隐藏的 id 可能已失效，一并清掉，避免恢复错站点的分类
+  useEffect(() => {
+    setAutoHidden([]);
+  }, [site?.fetchedAt]);
 
   useEffect(() => {
     return () => {
@@ -133,7 +163,11 @@ export default function CategoryWorkspace({ site, onUpdate, onRename, onRemove }
         name: target.name.trim() || siteNameFromApi(target.api),
         apiFormat,
         categories: mergeCategories(target.categories, fetched),
-        originalCategories: fetched.map((item) => ({ id: item.id, name: item.name })),
+        originalCategories: fetched.map((item) => ({
+          id: item.id,
+          name: item.name,
+          pid: item.pid,
+        })),
         fetchedAt: Date.now(),
         fetchSource: source,
         fetchError: "",
@@ -161,33 +195,22 @@ export default function CategoryWorkspace({ site, onUpdate, onRename, onRemove }
         if (response.status === 0) return { status: "error", count: 0, note: `网络：${note}` };
         continue;
       }
-      const videos = videosFromText(response.text);
-      return { status: videos.length > 0 ? "ok" : "empty", count: videos.length, note: "" };
+      const videos = parseVideoList(response.text);
+      if (videos.status === "abnormal") {
+        note = "接口返回异常：没有解析到列表数据";
+        continue;
+      }
+      return { status: videos.status, count: videos.count, note: "" };
     }
 
     return { status: "error", count: 0, note: note ? `接口：${note}` : "接口没有响应" };
   };
 
-  /** 分类健康检测；合并项会并发测所有成员（上限 3），条数取总和 */
+  /** 分类健康检测：请求该分类第一页列表 */
   const detectCategory = async (target: Site, category: Category): Promise<CategoryHealth> => {
     const started = Date.now();
-    const memberIds = category.group?.length ? category.group : [category.id];
-    const results = await mapWithConcurrency(memberIds, 3, (memberId) => detectSingle(target, memberId));
-    const ms = Date.now() - started;
-
-    const okResults = results.filter((result) => result.status === "ok");
-    if (okResults.length > 0) {
-      return {
-        status: "ok",
-        count: okResults.reduce((sum, result) => sum + result.count, 0),
-        ms,
-        note: "",
-      };
-    }
-    if (results.some((result) => result.status === "empty")) {
-      return { status: "empty", count: 0, ms, note: "" };
-    }
-    return { status: "error", count: 0, ms, note: results[0]?.note ?? "接口没有响应" };
+    const result = await detectSingle(target, category.id);
+    return { ...result, ms: Date.now() - started };
   };
 
   const checkOne = async (categoryId: string) => {
@@ -200,13 +223,14 @@ export default function CategoryWorkspace({ site, onUpdate, onRename, onRemove }
   };
 
   /** 一键检测：并发 3 个，避免把站点打挂；可中途停止（已在途的请求会跑完） */
-  const checkAll = async () => {
-    if (!site || site.categories.length === 0 || progress) return;
-    const items = site.categories;
+  const runDetection = async (target: Site) => {
+    const items = target.categories;
     stopRef.current = false;
     setStopping(false);
     setProgress({ done: 0, total: items.length });
 
+    // 检测结果同时收集到局部变量里，供「隐藏空分类」在检测结束后直接使用
+    const results: Record<string, CategoryHealth> = {};
     let cursor = 0;
     const worker = async () => {
       while (!stopRef.current) {
@@ -215,7 +239,8 @@ export default function CategoryWorkspace({ site, onUpdate, onRename, onRemove }
         if (index >= items.length) return;
         const category = items[index];
         setHealth((current) => ({ ...current, [category.id]: { status: "running", count: 0, ms: 0, note: "" } }));
-        const result = await detectCategory(site, category);
+        const result = await detectCategory(target, category);
+        results[category.id] = result;
         setHealth((current) => ({ ...current, [category.id]: result }));
         setProgress((current) => (current ? { ...current, done: current.done + 1 } : current));
       }
@@ -224,6 +249,60 @@ export default function CategoryWorkspace({ site, onUpdate, onRename, onRemove }
     await Promise.all(Array.from({ length: Math.min(3, items.length) }, () => worker()));
     setProgress(null);
     setStopping(false);
+    return { results, stopped: stopRef.current };
+  };
+
+  const checkAll = async () => {
+    if (!site || site.categories.length === 0 || progress) return;
+    await runDetection(site);
+  };
+
+  /** 隐藏空分类：先跑一遍全量检测，检测成功且无数据的分类才隐藏；已有隐藏状态的不动 */
+  const hideEmpty = async () => {
+    if (!site || site.categories.length === 0 || progress) return;
+    const target = site;
+    const { results, stopped } = await runDetection(target);
+
+    // 中途停止、切换站点或重新抓取分类时都不写配置，避免误隐藏
+    const latest = latestSite.current;
+    if (stopped || !latest || latest.id !== target.id || latest.fetchedAt !== target.fetchedAt) return;
+
+    const ids = latest.categories
+      .filter((category) => !category.hidden && results[category.id]?.status === "empty")
+      .map((category) => category.id);
+
+    if (ids.length === 0) {
+      flash({ tone: "ok", text: "检测完成，没有需要隐藏的空分类" });
+      return;
+    }
+
+    const picked = new Set(ids);
+    onUpdate({
+      ...latest,
+      categories: latest.categories.map((category) =>
+        picked.has(category.id) ? { ...category, hidden: true } : category,
+      ),
+    });
+    setAutoHidden(ids);
+    flash({ tone: "ok", text: `检测完成，已隐藏 ${ids.length} 个无数据的分类` });
+  };
+
+  /** 显示空分类：只恢复这次自动隐藏的那批，用户手动隐藏的分类保持不变 */
+  const showAutoHidden = () => {
+    const latest = latestSite.current;
+    if (!latest || autoHidden.length === 0) return;
+    const picked = new Set(autoHidden);
+    const restore = latest.categories.filter((category) => category.hidden && picked.has(category.id));
+    if (restore.length > 0) {
+      onUpdate({
+        ...latest,
+        categories: latest.categories.map((category) =>
+          picked.has(category.id) ? { ...category, hidden: false } : category,
+        ),
+      });
+      flash({ tone: "ok", text: `已恢复 ${restore.length} 个自动隐藏的分类` });
+    }
+    setAutoHidden([]);
   };
 
   const stopCheck = () => {
@@ -231,58 +310,16 @@ export default function CategoryWorkspace({ site, onUpdate, onRename, onRemove }
     setStopping(true);
   };
 
-  const togglePick = (id: string) => {
-    setPicked((current) =>
-      current.includes(id) ? current.filter((item) => item !== id) : [...current, id],
-    );
-  };
-
-  /** 批量勾选合并：只针对可合并的普通分类，合并项本身不再参与 */
-  const pickAllMerges = () => {
-    if (!site) return;
-    setPicked(
-      site.categories.filter((category) => !isMergeCategory(category)).map((category) => category.id),
-    );
-  };
-
-  const clearMerges = () => setPicked([]);
-
-  /** 多选合并：合并项可改名、隐藏、排序，成员按原顺序快照保存 */
-  const mergePicked = () => {
-    if (!site) return;
-    const chosen = site.categories.filter(
-      (category) => picked.includes(category.id) && !isMergeCategory(category),
-    );
-    if (chosen.length < 2) {
-      flash({ tone: "error", text: "至少选中两个分类才能合并" });
-      return;
-    }
-    const defaultName = chosen.map((category) => category.alias.trim() || category.name).join("+");
-    const name = window.prompt(`把选中的 ${chosen.length} 个分类合并成一个分类，输入名称：`, defaultName);
-    if (name === null) return;
-    onUpdate({ ...site, categories: mergeCategoriesInto(site.categories, picked, name) });
-    setPicked([]);
-    flash({ tone: "ok", text: `已合并 ${chosen.length} 个分类，点「更新」后播放器生效` });
-  };
-
-  const unmerge = (id: string) => {
-    if (!site) return;
-    onUpdate({ ...site, categories: unmergeCategory(site.categories, id) });
-    setPicked((current) => current.filter((item) => item !== id));
-    flash({ tone: "ok", text: "已解除合并，成员恢复原顺序与原名称" });
-  };
-
   const resetAll = () => {
     if (!site || site.categories.length === 0) return;
     const ok = window.confirm(
-      "还原全部会把改名、隐藏、合并与排序一起还原成接口原始分类。确定继续？",
+      "还原全部会把改名、隐藏与排序一起还原成接口原始分类。确定继续？",
     );
     if (!ok) return;
     onUpdate({ ...site, categories: resetCategories(site.categories, site.originalCategories ?? []) });
-    setPicked([]);
   };
 
-  /** 只还原排序：按接口原始顺序排列，改名 / 隐藏 / 合并状态保持不变 */
+  /** 只还原排序：按接口原始顺序排列，改名 / 隐藏状态保持不变 */
   const restoreOrder = () => {
     if (!site) return;
     const original = site.originalCategories ?? [];
@@ -290,10 +327,9 @@ export default function CategoryWorkspace({ site, onUpdate, onRename, onRemove }
       flash({ tone: "error", text: "还没有接口原始分类顺序，先点「重新抓取分类」" });
       return;
     }
-    const ok = window.confirm("按接口原始顺序还原分类排序？改名、隐藏与合并分组都会保留。");
+    const ok = window.confirm("按接口原始顺序还原分类排序？改名与隐藏都会保留。");
     if (!ok) return;
     onUpdate({ ...site, categories: restoreDefaultOrder(site.categories, original) });
-    setPicked([]);
     flash({ tone: "ok", text: "已按接口原始顺序还原排序" });
   };
 
@@ -384,9 +420,7 @@ export default function CategoryWorkspace({ site, onUpdate, onRename, onRemove }
     onUpdate({ ...site, categories: site.categories.map((category) => ({ ...category, hidden })) });
   };
 
-  // 两个批量开关按当前状态显示「全选 / 取消全选」
-  const pickable = site.categories.filter((category) => !isMergeCategory(category));
-  const allPicked = pickable.length > 0 && pickable.every((category) => picked.includes(category.id));
+  // 批量开关按当前状态显示「全选 / 取消全选」
   const allShown = site.categories.length > 0 && visible === site.categories.length;
 
   return (
@@ -505,25 +539,15 @@ export default function CategoryWorkspace({ site, onUpdate, onRename, onRemove }
                 <button
                   className="btn sm"
                   type="button"
-                  title="把已勾选「合并」的分类合成一个分类（至少勾选 2 个）"
-                  disabled={picked.length < 2}
-                  onClick={mergePicked}
-                >
-                  合并选中{picked.length > 0 ? `（${picked.length}）` : ""}
-                </button>
-              </div>
-              <div className="toolbar-cell">
-                <button
-                  className="btn sm"
-                  type="button"
                   title={
-                    allPicked
-                      ? "清空所有合并勾选（不改变分类的显示/隐藏）"
-                      : "勾选所有可合并的分类，方便批量合并（不改变分类的显示/隐藏）"
+                    autoHidden.length > 0
+                      ? "恢复这次自动隐藏的分类，手动隐藏的分类不受影响"
+                      : "检测后把没有数据的分类设为隐藏，可随时点「显示空分类」恢复"
                   }
-                  onClick={allPicked ? clearMerges : pickAllMerges}
+                  disabled={Boolean(progress)}
+                  onClick={autoHidden.length > 0 ? showAutoHidden : hideEmpty}
                 >
-                  {allPicked ? "取消合并全选" : "合并全选"}
+                  {autoHidden.length > 0 ? "显示空分类" : "隐藏空分类"}
                 </button>
               </div>
               <div className="toolbar-cell">
@@ -544,7 +568,7 @@ export default function CategoryWorkspace({ site, onUpdate, onRename, onRemove }
                 <button
                   className="btn sm"
                   type="button"
-                  title="只按接口原始顺序重排分类，不改动改名、隐藏与合并分组"
+                  title="只按接口原始顺序重排分类，不改动改名与隐藏"
                   onClick={restoreOrder}
                 >
                   还原排序
@@ -554,7 +578,7 @@ export default function CategoryWorkspace({ site, onUpdate, onRename, onRemove }
                 <button
                   className="btn sm"
                   type="button"
-                  title="把改名、隐藏、合并与排序全部还原成接口原始分类（会二次确认）"
+                  title="把改名、隐藏与排序全部还原成接口原始分类（会二次确认）"
                   onClick={resetAll}
                 >
                   还原全部
@@ -567,9 +591,6 @@ export default function CategoryWorkspace({ site, onUpdate, onRename, onRemove }
             onChange={(categories) => onUpdate({ ...site, categories })}
             health={health}
             onCheck={checkOne}
-            picked={picked}
-            onTogglePick={togglePick}
-            onUnmerge={unmerge}
           />
         </>
       ) : (

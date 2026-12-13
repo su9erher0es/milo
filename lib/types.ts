@@ -1,30 +1,23 @@
 /** 采集接口的返回格式：苹果CMS 默认 JSON，/at/xml 之类路由为 XML */
 export type ApiFormat = "json" | "xml";
 
-/** 合并分组的成员快照：解除合并时按这个顺序与原名恢复 */
-export type CategoryMember = {
-  id: string;
-  name: string;
-  alias: string;
-  hidden: boolean;
-};
-
 export type Category = {
-  /** 接口/首页解析出的原始分类 ID；合并项是本地虚拟 id（m_1_2） */
+  /** 接口/首页解析出的原始分类 ID */
   id: string;
   /** 原始分类名 */
   name: string;
   /** 用户改的名字，空字符串表示不改名 */
   alias: string;
   hidden: boolean;
-  /** 合并分组的成员分类 id；有值即为合并项 */
-  group?: string[];
-  /** 合并时的成员快照 */
-  members?: CategoryMember[];
+  /**
+   * 接口返回的父分类 ID（type_pid）。
+   * "0" 表示接口明确说明是父分类；undefined 表示站点没提供，层级未知
+   */
+  pid?: string;
 };
 
 /** 接口抓取时的原始分类，用于「恢复默认」 */
-export type OriginalCategory = { id: string; name: string };
+export type OriginalCategory = { id: string; name: string; pid?: string };
 
 export type Site = {
   id: string;

@@ -1,6 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
+import { categoryPidLabel } from "@/lib/maccms";
 import type { Category } from "@/lib/types";
 
 /** 单个分类的健康检测结果，只存在界面状态里，不写入站点配置 */
@@ -19,10 +20,6 @@ type Props = {
   onChange: (categories: Category[]) => void;
   health: Record<string, CategoryHealth>;
   onCheck: (id: string) => void;
-  /** 合并多选：普通分类的 id */
-  picked: string[];
-  onTogglePick: (id: string) => void;
-  onUnmerge: (id: string) => void;
 };
 
 function displayName(category: Category): string {
@@ -44,16 +41,7 @@ function healthClass(state: CategoryHealth | undefined): string {
   return "btn sm cat-health danger";
 }
 
-export default function CategoryEditor({
-  categories,
-  onChange,
-  health,
-  onCheck,
-  picked,
-  onTogglePick,
-  onUnmerge,
-}: Props) {
-  const [expanded, setExpanded] = useState("");
+export default function CategoryEditor({ categories, onChange, health, onCheck }: Props) {
   const [dragId, setDragId] = useState("");
   const [dropAt, setDropAt] = useState<{ id: string; place: "before" | "after" } | null>(null);
   // 拖动中的 id 用 ref 同步记录，避免 dragover 拿到上一次渲染的旧值
@@ -88,9 +76,7 @@ export default function CategoryEditor({
     <ul className="cat-list">
       {categories.map((category, index) => {
         const state = health[category.id];
-        const merged = Boolean(category.group && category.group.length > 0);
-        const open = expanded === category.id;
-        const count = category.members?.length ?? category.group?.length ?? 0;
+        const pidLabel = categoryPidLabel(category, categories);
         return (
           <li
             key={category.id}
@@ -133,26 +119,6 @@ export default function CategoryEditor({
             }}
           >
             <div className={category.hidden ? "cat-row hidden" : "cat-row"}>
-              <span className="cat-pick">
-                {merged ? (
-                  <button
-                    className="cat-toggle"
-                    type="button"
-                    aria-expanded={open}
-                    title={open ? "收起成员分类" : `展开 ${count} 个成员分类`}
-                    onClick={() => setExpanded(open ? "" : category.id)}
-                  >
-                    {open ? "收起" : "展开"}
-                  </button>
-                ) : (
-                  <input
-                    type="checkbox"
-                    title="选中后可与其它分类合并"
-                    checked={picked.includes(category.id)}
-                    onChange={() => onTogglePick(category.id)}
-                  />
-                )}
-              </span>
               <label className="check">
                 <input
                   type="checkbox"
@@ -163,12 +129,14 @@ export default function CategoryEditor({
               </label>
               <span className="cat-name" title={displayName(category)}>
                 <span className="cat-name-text">{displayName(category)}</span>
-                {merged ? <span className="badge cat-merge-badge">合{count}</span> : null}
+                <span className="cat-pid" title={pidLabel.title}>
+                  <span className="cat-pid-text">{pidLabel.text}</span>
+                </span>
               </span>
               <input
                 className="input cat-alias"
                 value={category.alias}
-                placeholder={merged ? "合并分类名称" : "改名（留空用原名）"}
+                placeholder="改名（留空用原名）"
                 onChange={(event) => update(index, { alias: event.target.value })}
               />
               <button
@@ -219,20 +187,6 @@ export default function CategoryEditor({
                 ⠿
               </span>
             </div>
-
-            {merged && open ? (
-              <div className="cat-members">
-                <span className="cat-members-label">合并的分类（{count}）：</span>
-                {(category.members ?? []).map((member) => (
-                  <span className="badge" key={member.id} title={`分类 id ${member.id}`}>
-                    {member.alias.trim() || member.name}
-                  </span>
-                ))}
-                <button className="btn sm" type="button" onClick={() => onUnmerge(category.id)}>
-                  解除合并
-                </button>
-              </div>
-            ) : null}
           </li>
         );
       })}

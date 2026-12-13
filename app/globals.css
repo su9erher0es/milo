@@ -200,6 +200,80 @@ input[type="checkbox"] {
   line-height: 1.5;
 }
 
+/* 开关：36×20 轨道 + 16px 圆点，尺寸与卡片内紧凑控件同一档 */
+.switch {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+}
+
+.switch input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.switch-track {
+  position: relative;
+  display: block;
+  flex: none;
+  width: 36px;
+  height: 20px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: #eef0f5;
+  transition: background 0.15s, border-color 0.15s;
+}
+
+.switch-track::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.18);
+  transition: transform 0.15s;
+}
+
+.switch input:checked + .switch-track {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.switch input:checked + .switch-track::after {
+  transform: translateX(16px);
+}
+
+.switch input:focus-visible + .switch-track {
+  box-shadow: var(--ring);
+}
+
+.switch input:disabled + .switch-track {
+  border-color: var(--line);
+  background: #f3f4f7;
+}
+
+.switch input:checked:disabled + .switch-track {
+  border-color: #c3c7ee;
+  background: #c3c7ee;
+}
+
+.switch input:disabled ~ .switch-text {
+  color: #9aa1ae;
+}
+
 .notice.ok {
   margin: 0;
   color: var(--ok);
@@ -501,6 +575,88 @@ input[type="checkbox"] {
   background: var(--surface);
 }
 
+/* ---------- 二次确认弹窗 ---------- */
+
+.modal-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(16, 24, 40, 0.42);
+}
+
+.modal {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+  max-width: 460px;
+  max-height: calc(100vh - 32px);
+  overflow: auto;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+  box-shadow: 0 12px 32px rgba(16, 24, 40, 0.18);
+}
+
+.modal h3 {
+  margin: 0;
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.1px;
+}
+
+.modal p {
+  margin: 0;
+}
+
+.modal-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+}
+
+.modal-label {
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.modal-group ul {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+
+.modal-group code {
+  padding: 1px 5px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--panel);
+  font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.modal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
 .loading {
   padding: 60px 0;
   color: var(--muted);
@@ -583,6 +739,23 @@ input[type="checkbox"] {
   color: var(--text-2);
 }
 
+.doc > :first-child {
+  margin-top: 0;
+}
+
+.doc :is(h2, h3, h4, h5, h6) {
+  scroll-margin-top: 78px;
+}
+
+.doc h2 {
+  margin: 0 0 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--text);
+}
+
 .doc h3 {
   margin: 20px 0 8px;
   font-size: 14px;
@@ -629,6 +802,117 @@ input[type="checkbox"] {
   background: var(--surface);
   font-size: 12px;
   color: var(--text);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.doc h5,
+.doc h6 {
+  margin: 14px 0 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.doc li > ul,
+.doc li > ol {
+  margin: 4px 0 2px;
+}
+
+.doc a {
+  color: var(--accent);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.doc a:hover {
+  text-decoration: underline;
+}
+
+.doc strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.doc hr {
+  margin: 18px 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+
+.doc blockquote {
+  margin: 10px 0 14px;
+  padding: 2px 0 2px 14px;
+  border-left: 3px solid var(--accent);
+  color: var(--text-2);
+}
+
+.doc blockquote p {
+  margin: 6px 0;
+}
+
+.doc-table {
+  margin: 10px 0 14px;
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  -webkit-overflow-scrolling: touch;
+}
+
+.doc table {
+  width: 100%;
+  min-width: 520px;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+
+.doc th,
+.doc td {
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--line);
+  border-right: 1px solid var(--line);
+  line-height: 1.65;
+  vertical-align: top;
+}
+
+.doc th {
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.doc tr:last-child td {
+  border-bottom: 0;
+}
+
+.doc th:last-child,
+.doc td:last-child {
+  border-right: 0;
+}
+
+.doc td code,
+.doc th code {
+  white-space: normal;
+}
+
+.doc pre {
+  margin: 10px 0 14px;
+  padding: 12px 14px;
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  line-height: 1.65;
+  -webkit-overflow-scrolling: touch;
+}
+
+.doc pre code {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-size: 12px;
+  white-space: pre;
 }
 
 .help-foot {
@@ -710,6 +994,15 @@ input[type="checkbox"] {
 }
 
 .help-toc a:hover {
+  text-decoration: underline;
+}
+
+.doc-link {
+  color: var(--accent);
+  text-decoration: none;
+}
+
+.doc-link:hover {
   text-decoration: underline;
 }
 
@@ -798,7 +1091,7 @@ input[type="checkbox"] {
 .drag-handle:hover {
   border-color: var(--line);
   background: #f4f5fa;
-  color: var(--ink);
+  color: var(--text);
 }
 
 .drag-handle:active {
@@ -900,16 +1193,16 @@ input[type="checkbox"] {
   padding: 6px 2px 0;
 }
 
-/* 统计文字不被按钮挤压；按钮 6 列等宽排成一行，窄屏按网格换成 2 列仍对齐 */
+/* 统计文字不被按钮挤压；按钮 5 列等宽排成一行，窄屏按网格换成 2 列仍对齐 */
 .toolbar > .muted {
   flex: 0 0 auto;
 }
 
 .toolbar-grid {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 6px;
-  flex: 1 1 480px;
+  flex: 1 1 520px;
 }
 
 .toolbar-cell {
@@ -973,7 +1266,7 @@ input[type="checkbox"] {
 
 .cat-row {
   display: grid;
-  grid-template-columns: 48px 50px minmax(58px, 108px) minmax(80px, 1fr) minmax(84px, 132px) 28px 28px 28px;
+  grid-template-columns: 50px minmax(112px, 200px) minmax(80px, 1fr) minmax(84px, 132px) 28px 28px 28px;
   gap: 8px;
   align-items: center;
   min-width: 0;
@@ -995,62 +1288,6 @@ input[type="checkbox"] {
 
 .cat-row.hidden .cat-name {
   color: var(--muted);
-}
-
-.cat-pick {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.cat-toggle {
-  display: inline-flex;
-  align-items: center;
-  justify-content: flex-start;
-  height: 28px;
-  padding: 0 4px;
-  border: 0;
-  background: none;
-  color: var(--accent);
-  font: inherit;
-  font-size: 12px;
-  line-height: 1;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.cat-toggle:hover {
-  text-decoration: underline;
-}
-
-.cat-members {
-  display: flex;
-  flex: none;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  box-sizing: border-box;
-  width: 100%;
-  height: auto;
-  min-height: 46px;
-  padding: 10px 12px 12px 40px;
-  border-top: 1px solid #eceef4;
-  background: #f7f8fc;
-}
-
-.cat-members-label {
-  color: var(--muted);
-  font-size: 12px;
-}
-
-.cat-members .badge {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.cat-members .btn {
-  margin-left: auto;
 }
 
 .cat-row .check {
@@ -1076,8 +1313,28 @@ input[type="checkbox"] {
   white-space: nowrap;
 }
 
-.cat-merge-badge {
-  flex: none;
+/* 分类层级徽章：次级文字色小药丸，父名过长时省略，完整内容看 title */
+.cat-pid {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  min-width: 0;
+  max-width: min(132px, 100%);
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.8;
+  white-space: nowrap;
+}
+
+.cat-pid-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .cat-alias {
@@ -1160,22 +1417,21 @@ input[type="checkbox"] {
   gap: 6px;
 }
 
-.sub-name {
-  display: block;
-  overflow-wrap: anywhere;
-  font-size: 14px;
+/* 订阅名：卡片顶部行内可编辑输入框，保存按钮在下方按钮行，不在标题旁重复展示只读标题 */
+.sub-name-input {
+  height: 30px;
   font-weight: 600;
   letter-spacing: 0.1px;
 }
 
 .sub-actions {
   display: flex;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   gap: 6px;
   align-self: flex-start;
 }
 
-/* 三个操作键等宽，避免文字长短导致位置漂移 */
+/* 四个操作键等宽，避免文字长短导致位置漂移；窄屏放不下时自动换行，不横向溢出 */
 .sub-actions .btn {
   width: 68px;
   padding-left: 0;
@@ -1329,14 +1585,13 @@ pre.json {
     flex-basis: 100%;
   }
 
-  /* 窄屏：分类行改为可换行的弹性布局，避免 8 列网格把页面撑出横向滚动 */
+  /* 窄屏：分类行改为可换行的弹性布局，避免多列网格把页面撑出横向滚动 */
   .cat-row {
     display: flex;
     flex-wrap: wrap;
     gap: 6px;
   }
 
-  .cat-pick,
   .cat-row .check,
   .cat-row .move,
   .cat-row .drag-handle {
@@ -1344,7 +1599,11 @@ pre.json {
   }
 
   .cat-name {
-    flex: 1 1 96px;
+    flex: 1 1 140px;
+  }
+
+  .cat-pid {
+    max-width: 96px;
   }
 
   .cat-alias {

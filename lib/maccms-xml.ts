@@ -8,7 +8,7 @@ export type MaccmsData = {
   pagecount: number;
   limit: number;
   total: number;
-  class: { type_id: number | string; type_pid: number; type_name: string }[];
+  class: { type_id: number | string; type_pid?: number; type_name: string }[];
   list: Record<string, unknown>[];
 };
 
@@ -73,8 +73,11 @@ function parseVideo(block: string): Record<string, unknown> {
     vod_remarks: pickTag(block, "note"),
     vod_actor: pickTag(block, "actor"),
     vod_director: pickTag(block, "director"),
+    // 苹果CMS XML 用 <last> 表示最后更新时间
+    vod_time: pickTag(block, "last"),
     vod_content: pickTag(block, "des"),
-    vod_play_from: groups.map((group) => group.flag).join("$$$"),
+    // 列表模式（ac=list）只返回 <dt> 线路标记，没有 <dl><dd> 播放地址
+    vod_play_from: groups.length > 0 ? groups.map((group) => group.flag).join("$$$") : pickTag(block, "dt"),
     vod_play_url: groups.map((group) => group.url).join("$$$"),
   };
 }
@@ -96,14 +99,16 @@ export function parseMaccmsXml(text: string): MaccmsData | null {
   const classBlock = text.match(/<class\b[^>]*>([\s\S]*?)<\/class>/i)?.[1] ?? "";
   const classes = [...classBlock.matchAll(/<ty\b([^>]*)>([\s\S]*?)<\/ty>/gi)]
     .map((match) => {
-      const id = readAttrs(match[1]).id ?? "";
+      const attrs = readAttrs(match[1]);
+      const id = attrs.id ?? "";
       const name = decodeEntities(stripCdata(match[2])).trim();
-      return { id, name };
+      // 官方 XML 的 <ty> 只有 id；部分站点会额外带 pid，没有就保持未知
+      return { id, name, pid: toNumber(attrs.pid ?? "") };
     })
     .filter((item) => item.id && item.name)
     .map((item) => ({
       type_id: toNumber(item.id) ?? item.id,
-      type_pid: 0,
+      type_pid: item.pid ?? undefined,
       type_name: item.name,
     }));
 
@@ -129,7 +134,12 @@ export function classesFromXml(text: string): RawCategory[] {
     const id = String(item.type_id);
     if (!id || !item.type_name || seen.has(id)) continue;
     seen.add(id);
-    result.push({ id, name: item.type_name });
+    // <ty> 没带 pid 时保留为未知，交给界面显示「无法识别」
+    result.push({
+      id,
+      name: item.type_name,
+      pid: typeof item.type_pid === "number" ? String(item.type_pid) : undefined,
+    });
   }
   return result;
 }
@@ -143,11 +153,23 @@ function number(value: unknown, fallback: number): number {
   return typeof value === "number" && Number.isFinite(value) ? value : toNumber(text(value)) ?? fallback;
 }
 
-/** 把改写后的数据序列化回苹果CMS XML，供 type=0 的播放器使用 */
-export function buildMaccmsXml(input: unknown): string {
+/**
+ * 把改写后的数据序列化回苹果CMS XML，供 type=0 的播放器使用。
+ * 按官方 Provide::vod_xml 的结构输出：
+ * - list 模式（ac=list / 无 ac）：每条只有 last/id/tid/name/type/dt/note；
+ * - detail 模式（ac=videolist / ac=detail）：完整字段 + dl/des；
+ * - class 为空时不输出 <class>，与官方 detail/videolist 响应一致。
+ */
+export function buildMaccmsXml(
+  input: unknown,
+  options: { detail?: boolean } = {},
+): string {
   const data = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
   const videos = Array.isArray(data.list) ? (data.list as Record<string, unknown>[]) : [];
   const classes = Array.isArray(data.class) ? (data.class as Record<string, unknown>[]) : [];
+  const detail =
+    options.detail ??
+    videos.some((video) => text(video.vod_play_url).trim() !== "");
 
   const listAttrs = [
     `page="${number(data.page, 1)}"`,
@@ -156,26 +178,34 @@ export function buildMaccmsXml(input: unknown): string {
     `recordcount="${number(data.total, videos.length)}"`,
   ].join(" ");
 
+  const tag = (name: string, value: unknown) => `<${name}>${escapeXml(text(value))}</${name}>`;
+
   const videoXml = videos
     .map((video) => {
-      const fields: [string, unknown][] = [
-        ["id", video.vod_id],
-        ["tid", video.type_id],
-        ["name", video.vod_name],
-        ["type", video.type_name],
-        ["pic", video.vod_pic],
-        ["lang", video.vod_lang],
-        ["area", video.vod_area],
-        ["year", video.vod_year],
-        ["state", video.vod_serial],
-        ["note", video.vod_remarks],
-        ["actor", video.vod_actor],
-        ["director", video.vod_director],
-      ];
+      const head = [
+        tag("last", video.vod_time),
+        tag("id", video.vod_id),
+        tag("tid", video.type_id),
+        tag("name", video.vod_name),
+        tag("type", video.type_name),
+      ].join("");
 
-      const open = fields
-        .map(([tag, value]) => `<${tag}>${escapeXml(text(value))}</${tag}>`)
-        .join("");
+      if (!detail) {
+        // 列表模式：官方用 <dt> 表示线路标记（逗号分隔），不返回播放地址
+        const from = text(video.vod_play_from).replace(/\$\$\$/g, ",");
+        return `<video>${head}${tag("dt", from)}${tag("note", video.vod_remarks)}</video>`;
+      }
+
+      const open = [
+        tag("pic", video.vod_pic),
+        tag("lang", video.vod_lang),
+        tag("area", video.vod_area),
+        tag("year", video.vod_year),
+        tag("state", video.vod_serial),
+        tag("note", video.vod_remarks),
+        tag("actor", video.vod_actor),
+        tag("director", video.vod_director),
+      ].join("");
 
       const from = text(video.vod_play_from).split("$$$");
       const urls = text(video.vod_play_url).split("$$$");
@@ -190,21 +220,23 @@ export function buildMaccmsXml(input: unknown): string {
               .join("");
 
       const description = text(video.vod_content).replace(/\]\]>/g, "]]&gt;");
-      return `<video>${open}<dl>${groups}</dl><des><![CDATA[${description}]]></des></video>`;
+      return `<video>${head}${open}<dl>${groups}</dl><des><![CDATA[${description}]]></des></video>`;
     })
     .join("");
 
-  const classXml = classes
-    .map((item) => {
-      const id = escapeXml(text(item.type_id));
-      const name = escapeXml(text(item.type_name));
-      return `<ty id="${id}">${name}</ty>`;
-    })
-    .join("");
+  const classXml =
+    classes.length === 0
+      ? ""
+      : `<class>${classes
+          .map((item) => {
+            const id = escapeXml(text(item.type_id));
+            const name = escapeXml(text(item.type_name));
+            return `<ty id="${id}">${name}</ty>`;
+          })
+          .join("")}</class>`;
 
   return `<?xml version="1.0" encoding="utf-8"?>
 <rss version="5.1">
-<list ${listAttrs}>${videoXml}</list>
-<class>${classXml}</class>
+<list ${listAttrs}>${videoXml}</list>${classXml}
 </rss>`;
 }

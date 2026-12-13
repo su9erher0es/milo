@@ -9,6 +9,15 @@ export type StoredSubscription = {
   updatedAt: number;
 };
 
+/** 列表用的订阅摘要：不含完整 payload，只带界面需要的站点数量 */
+export type StoredSubscriptionSummary = {
+  id: string;
+  name: string;
+  updatedAt: number;
+  /** 订阅 payload 里的站点数量；payload 无法解析时按 0 */
+  siteCount: number;
+};
+
 type StoreFile = {
   version: number;
   items: Record<string, StoredSubscription>;
@@ -66,15 +75,55 @@ export async function getSubscription(id: string): Promise<StoredSubscription | 
   return store.items[id] ?? null;
 }
 
-export async function listSubscriptions(): Promise<
-  { id: string; name: string; updatedAt: number }[]
-> {
+/** 订阅 payload 里的站点数量，解析失败按 0，避免列表接口整体报错 */
+function siteCountOf(json: string): number {
+  try {
+    const parsed = JSON.parse(json) as { sites?: unknown } | null;
+    return parsed && Array.isArray(parsed.sites) ? parsed.sites.length : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export async function listSubscriptions(): Promise<StoredSubscriptionSummary[]> {
   const store = await readStore();
   return Object.entries(store.items).map(([id, item]) => ({
     id,
     name: item.name,
     updatedAt: item.updatedAt,
+    siteCount: siteCountOf(item.json),
   }));
+}
+
+/**
+ * 修改订阅名称：同时改写定义里的 name 与 payload 里的 name，
+ * 短 id、链接和 sites 等其余内容原样保留。返回更新后的摘要。
+ */
+export async function renameSubscription(
+  id: string,
+  name: string,
+): Promise<StoredSubscriptionSummary | null> {
+  return withLock(async () => {
+    const store = await readStoreRaw();
+    const item = store.items[id];
+    if (!item) return null;
+
+    let json = item.json;
+    try {
+      const parsed = JSON.parse(item.json) as Record<string, unknown> | null;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        parsed.name = name;
+        json = JSON.stringify(parsed);
+      }
+    } catch {
+      // payload 不是合法 JSON 时只改定义名，避免把内容写坏
+    }
+
+    const updatedAt = Date.now();
+    store.items[id] = { ...item, name, json, updatedAt };
+    await writeStore(store);
+    return { id, name, updatedAt, siteCount: siteCountOf(json) };
+  });
 }
 
 export async function deleteSubscription(id: string): Promise<void> {

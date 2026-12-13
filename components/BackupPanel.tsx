@@ -36,7 +36,7 @@ function describe(summary: BackupSummary): string {
     : "未知时间";
   return [
     `导出时间：${exported}`,
-    `站点：${summary.sites} 个（分类 ${summary.categories} 个，其中合并项 ${summary.merged} 个）`,
+    `站点：${summary.sites} 个（分类 ${summary.categories} 个）`,
     `订阅：${summary.guides} 条（订阅链接保持不变）`,
     `jar：${summary.jarUrl.trim() || "使用本机 /spider.jar"}`,
   ].join("\n");

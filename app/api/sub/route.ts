@@ -6,7 +6,7 @@ type Body = {
   json?: unknown;
 };
 
-/** 列出本机已保存的订阅定义，用于备份恢复后清理多余记录 */
+/** 列出服务端数据目录里已保存的订阅定义，用于备份恢复后清理多余记录、界面展示服务端订阅 */
 export async function GET() {
   try {
     return Response.json({ items: await listSubscriptions() });
@@ -18,7 +18,7 @@ export async function GET() {
   }
 }
 
-/** 保存一份订阅定义到本机 data/subscriptions.json，返回订阅链接末段 */
+/** 保存一份订阅定义到服务端数据目录的 data/subscriptions.json，返回订阅链接末段 */
 export async function POST(request: Request) {
   let body: Body;
   try {

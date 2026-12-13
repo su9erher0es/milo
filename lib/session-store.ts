@@ -61,6 +61,11 @@ export async function closeSession(sid: string): Promise<void> {
   });
 }
 
+/** 作废全部会话：改口令或关闭访问保护时调用，已签发的 Cookie 立即失效 */
+export async function clearSessions(): Promise<void> {
+  await withLock(() => write({}));
+}
+
 /** 会话是否仍然有效（未被退出） */
 export async function sessionAlive(sid: string, now = Date.now()): Promise<boolean> {
   const items = await read();

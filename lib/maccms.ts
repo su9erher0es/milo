@@ -1,7 +1,17 @@
-import { classesFromXml, looksLikeXml, parseMaccmsXml } from "./maccms-xml";
+import { classesFromXml, looksLikeXml } from "./maccms-xml";
 import type { ApiFormat, Category, OriginalCategory } from "./types";
 
-export type RawCategory = { id: string; name: string };
+export type RawCategory = { id: string; name: string; pid?: string };
+
+/**
+ * 父分类 id：只认非负整数。缺失或无法识别时返回 undefined，
+ * 用来区分「接口明确给了 0」和「站点根本没提供 type_pid」。
+ */
+function readPid(value: unknown): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  const text = String(value).trim();
+  return /^\d+$/.test(text) ? text : undefined;
+}
 
 /** 由 API 地址推断返回格式：/at/xml 之类的地址按 XML 处理 */
 export function apiFormatFromUrl(api: string): ApiFormat {
@@ -35,7 +45,7 @@ export function siteNameFromApi(api: string): string {
 }
 
 /** 从 ac=list 的 JSON 响应里取分类 */
-export function classesFromJson(text: string): RawCategory[] {
+function classesFromJson(text: string): RawCategory[] {
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
@@ -60,7 +70,7 @@ export function classesFromJson(text: string): RawCategory[] {
     const name = typeof item.type_name === "string" ? item.type_name.trim() : "";
     if (!id || !name || seen.has(id)) continue;
     seen.add(id);
-    result.push({ id, name });
+    result.push({ id, name, pid: readPid(item.type_pid) });
   }
   return result;
 }
@@ -68,17 +78,6 @@ export function classesFromJson(text: string): RawCategory[] {
 /** 按响应内容自动识别 JSON / XML 后取分类 */
 export function classesFromText(text: string): RawCategory[] {
   return looksLikeXml(text) ? classesFromXml(text) : classesFromJson(text);
-}
-
-/** 从 ac=list 响应里取视频数组（JSON / XML 都支持），用于分类健康检测 */
-export function videosFromText(text: string): Record<string, unknown>[] {
-  if (looksLikeXml(text)) return parseMaccmsXml(text)?.list ?? [];
-  try {
-    const parsed = JSON.parse(text) as { list?: unknown };
-    return Array.isArray(parsed?.list) ? (parsed.list as Record<string, unknown>[]) : [];
-  } catch {
-    return [];
-  }
 }
 
 /** 以响应内容为准推断接口格式；内容既不像 XML 也不像 JSON 时沿用原格式 */
@@ -145,6 +144,7 @@ function collectCategories(anchors: AnchorLike[]): RawCategory[] {
     const name = anchor.text.replace(/\s+/g, " ").trim();
     if (!name || IGNORED_NAMES.has(name)) continue;
     seen.add(id);
+    // 首页菜单只有链接和名字，没有层级信息，pid 留空表示未知
     result.push({ id, name });
   }
   return result.slice(0, 200);
@@ -179,149 +179,90 @@ export function categoriesFromHomepage(html: string): RawCategory[] {
   return collectCategories(anchorsByRegex(html));
 }
 
-/** 合并项判定：带 group 的分类是本地虚拟分类 */
-export function isMergeCategory(category: Category): boolean {
-  return Array.isArray(category.group) && category.group.length > 0;
-}
-
-/** 合并项的虚拟 id：m_成员1_成员2（成员升序，保证同一组 id 稳定） */
-export function mergeCategoryId(memberIds: string[]): string {
-  const sorted = [...memberIds].sort((a, b) => {
-    const na = Number(a);
-    const nb = Number(b);
-    if (Number.isFinite(na) && Number.isFinite(nb)) return na - nb;
-    return a.localeCompare(b);
-  });
-  return `m_${sorted.join("_")}`;
-}
-
-/**
- * 把选中的分类合并成一个菜单项。
- * 合并项按合并先后排在最上方：新合并项插到已有合并项之后、普通分类之前；
- * 普通分类保持原有相对顺序。手动排序后的位置不会被重新排序覆盖。
- */
-export function mergeCategoriesInto(
-  categories: Category[],
-  ids: string[],
-  name: string,
-): Category[] {
-  const selected = new Set(ids);
-  const members = categories
-    .filter((category) => selected.has(category.id) && !isMergeCategory(category))
-    .map((category) => ({
-      id: category.id,
-      name: category.name,
-      alias: category.alias,
-      hidden: category.hidden,
-    }));
-  if (members.length < 2) return categories;
-
-  const rest = categories.filter((category) => !selected.has(category.id));
-  const entry: Category = {
-    id: mergeCategoryId(members.map((member) => member.id)),
-    name: name.trim() || members.map((member) => member.name).join("+"),
-    alias: "",
-    hidden: false,
-    group: members.map((member) => member.id),
-    members,
-  };
-
-  // 插到最后一个合并项之后；没有合并项时置顶
-  let insertAt = 0;
-  rest.forEach((category, index) => {
-    if (isMergeCategory(category)) insertAt = index + 1;
-  });
-  const next = [...rest];
-  next.splice(insertAt, 0, entry);
-  return next;
-}
-
-/** 解除合并：成员按快照顺序放回合并项原来的位置 */
-export function unmergeCategory(categories: Category[], id: string): Category[] {
-  const index = categories.findIndex((category) => category.id === id);
-  const entry = categories[index];
-  if (!entry || !isMergeCategory(entry)) return categories;
-
-  const restored: Category[] = (
-    entry.members ??
-    (entry.group ?? []).map((memberId) => ({ id: memberId, name: memberId, alias: "", hidden: false }))
-  ).map((member) => ({
-    id: member.id,
-    name: member.name,
-    alias: member.alias,
-    hidden: member.hidden,
-  }));
-
-  const next = [...categories];
-  next.splice(index, 1, ...restored);
-  return next;
-}
-
-/** 恢复默认：有接口原始快照就整体还原，否则只清掉改名 / 隐藏 / 合并 */
+/** 恢复默认：有接口原始快照就整体还原，否则只清掉改名 / 隐藏 */
 export function resetCategories(
   categories: Category[],
   original: OriginalCategory[] = [],
 ): Category[] {
   if (original.length > 0) {
-    return original.map((item) => ({ id: item.id, name: item.name, alias: "", hidden: false }));
+    return original.map((item) => ({
+      id: item.id,
+      name: item.name,
+      alias: "",
+      hidden: false,
+      pid: item.pid,
+    }));
   }
-  return categories.flatMap((category) =>
-    isMergeCategory(category)
-      ? unmergeCategory([category], category.id)
-      : [{ ...category, alias: "", hidden: false }],
-  );
+  return categories.map((category) => ({ ...category, alias: "", hidden: false }));
 }
 
-/** 恢复默认排序：按接口原始分类顺序重排，改改名 / 隐藏 / 合并状态一个都不动 */
+/** 恢复默认排序：按接口原始分类顺序重排，改名 / 隐藏状态一个都不动 */
 export function restoreDefaultOrder(
   categories: Category[],
   original: OriginalCategory[] = [],
 ): Category[] {
   if (original.length === 0) return categories;
   const rank = new Map(original.map((item, index) => [item.id, index]));
-  // 合并项取成员里最靠前的原始位置，保持它和成员相近的相对位置
-  const positionOf = (category: Category) => {
-    const ids = category.group && category.group.length > 0 ? category.group : [category.id];
-    const ranks = ids
-      .map((id) => rank.get(id))
-      .filter((value): value is number => value !== undefined);
-    return ranks.length > 0 ? Math.min(...ranks) : Number.MAX_SAFE_INTEGER;
-  };
-
   return categories
-    .map((category, index) => ({ category, index, key: positionOf(category) }))
+    .map((category, index) => ({
+      category,
+      index,
+      key: rank.get(category.id) ?? Number.MAX_SAFE_INTEGER,
+    }))
     .sort((a, b) => a.key - b.key || a.index - b.index)
     .map((entry) => entry.category);
 }
 
-/** 把新抓到的分类与用户已有设置合并：保留顺序、改名、隐藏与合并分组 */
+/** 把新抓到的分类与用户已有设置合并：保留顺序、改名与隐藏 */
 export function mergeCategories(existing: Category[], fetched: RawCategory[]): Category[] {
-  const freshById = new Map(fetched.map((item) => [item.id, item]));
-  const memberIds = new Set(existing.flatMap((category) => category.group ?? []));
   const pending = new Map(fetched.map((item) => [item.id, item]));
   const result: Category[] = [];
 
   for (const category of existing) {
-    if (isMergeCategory(category)) {
-      // 合并项不在接口里，保留它并顺手更新成员原名
-      const members = (category.members ?? []).map((member) => ({
-        ...member,
-        name: freshById.get(member.id)?.name ?? member.name,
-      }));
-      result.push({ ...category, members });
-      continue;
-    }
     const fresh = pending.get(category.id);
     if (!fresh) continue;
     pending.delete(category.id);
-    result.push({ ...category, name: fresh.name });
+    // 本次抓取结果为准：站点这次没给 pid 就回到未知，不沿用上一次的层级
+    result.push({ ...category, name: fresh.name, pid: fresh.pid });
   }
 
   for (const fresh of fetched) {
-    if (!pending.has(fresh.id) || memberIds.has(fresh.id)) continue;
+    if (!pending.has(fresh.id)) continue;
     pending.delete(fresh.id);
-    result.push({ id: fresh.id, name: fresh.name, alias: "", hidden: false });
+    result.push({ id: fresh.id, name: fresh.name, alias: "", hidden: false, pid: fresh.pid });
   }
 
   return result;
+}
+
+/**
+ * 分类层级的展示文案，只依据抓取时接口给的 type_pid，不额外发请求：
+ * - 没提供 type_pid → 无法识别
+ * - type_pid 为 0 → 父分类
+ * - type_pid 非 0 且在本次列表里能找到 → 子 · 父分类名
+ * - type_pid 非 0 但找不到对应分类 → 无法识别
+ */
+export function categoryPidLabel(
+  category: Category,
+  categories: Category[],
+): { text: string; title: string } {
+  const pid = category.pid?.trim();
+  if (!pid) {
+    return { text: "无法识别", title: "站点没有提供 type_pid，无法判断分类层级" };
+  }
+  if (pid === "0") {
+    return { text: "父分类", title: "接口 type_pid = 0，父分类" };
+  }
+  const parent = categories.find((item) => item.id === pid);
+  if (!parent) {
+    return {
+      text: "无法识别",
+      title: `接口 type_pid = ${pid}，但本次分类列表里没有这个父分类`,
+    };
+  }
+  const parentName = parent.alias.trim() || parent.name;
+  return {
+    text: `子 · ${parentName}`,
+    title: `子分类，父分类：${parentName}（type_pid = ${pid}）`,
+  };
 }

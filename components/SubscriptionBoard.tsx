@@ -11,7 +11,13 @@ import {
   subscriptionJson,
   subscriptionLink,
 } from "@/lib/sub";
-import { removeStoredSubscription, saveStoredSubscription } from "@/lib/sub-api";
+import {
+  listStoredSubscriptions,
+  removeStoredSubscription,
+  renameStoredSubscription,
+  saveStoredSubscription,
+  type StoredSubscriptionSummary,
+} from "@/lib/sub-api";
 import type { Guide, Site } from "@/lib/types";
 
 type Props = {
@@ -25,6 +31,10 @@ type Props = {
   onUpdateGuide: (guide: Guide) => void;
   onRemoveGuide: (id: string) => void;
 };
+
+function formatTime(value: number): string {
+  return value ? new Date(value).toLocaleString() : "未知";
+}
 
 export default function SubscriptionBoard({
   sites,
@@ -47,6 +57,31 @@ export default function SubscriptionBoard({
   const [publishOrigin, setPublishOrigin] = useState("");
   /** 回环地址打开且识别不到局域网 IP：链接只能退回当前地址，界面给出提示 */
   const [ipFallback, setIpFallback] = useState(false);
+  /** 服务端 data/subscriptions.json 里的订阅：本地没有站点映射的条目补在列表末尾展示 */
+  const [serverItems, setServerItems] = useState<StoredSubscriptionSummary[]>([]);
+  const [serverLoading, setServerLoading] = useState(true);
+  /** 所有订阅共用的名称草稿，键为本地订阅 id 或服务端订阅短 id；没有草稿时显示已保存的名字 */
+  const [nameDrafts, setNameDrafts] = useState<Record<string, string>>({});
+  /** 正在保存名称的那条订阅（本地 id 或短 id），与「更新」的 busyId 分开，互不影响按钮文案 */
+  const [savingNameId, setSavingNameId] = useState("");
+
+  // 页面加载即读取服务端订阅，再按短 id 与本地记录合并，清空浏览器缓存后列表仍然完整
+  useEffect(() => {
+    let alive = true;
+    listStoredSubscriptions()
+      .then((items) => {
+        if (alive) setServerItems(items);
+      })
+      .catch((err: unknown) => {
+        if (alive) setError(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => {
+        if (alive) setServerLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   // 用 localhost 打开页面时，电视盒子访问不到；自动换成局域网地址生成链接
   useEffect(() => {
@@ -94,6 +129,39 @@ export default function SubscriptionBoard({
 
   const toggle = (list: string[], value: string): string[] =>
     list.includes(value) ? list.filter((item) => item !== value) : [...list, value];
+
+  /** 名称输入框的当前值：有草稿用草稿，否则用已保存的名字 */
+  const nameDraft = (key: string, saved: string): string => nameDrafts[key] ?? saved;
+
+  /** 有改动且非空才算“可保存”，空白名称不允许覆盖已保存的名字 */
+  const nameChanged = (key: string, saved: string): boolean => {
+    const draft = (nameDrafts[key] ?? saved).trim();
+    return draft !== "" && draft !== saved;
+  };
+
+  const editName = (key: string, value: string) => {
+    setNameDrafts((current) => ({ ...current, [key]: value }));
+  };
+
+  const dropNameDraft = (key: string) => {
+    setNameDrafts((current) => {
+      if (current[key] === undefined) return current;
+      const next = { ...current };
+      delete next[key];
+      return next;
+    });
+  };
+
+  /** 失焦时丢掉空草稿，避免输入框停在空内容上、看不到已保存的名字 */
+  const dropEmptyDraft = (key: string) => {
+    setNameDrafts((current) => {
+      const draft = current[key];
+      if (draft === undefined || draft.trim() !== "") return current;
+      const next = { ...current };
+      delete next[key];
+      return next;
+    });
+  };
 
   const draftJson = (name: string, siteIds: string[]): string =>
     subscriptionJson(
@@ -200,19 +268,80 @@ export default function SubscriptionBoard({
   const remove = async (guide: Guide) => {
     if (!window.confirm(`删除订阅「${guide.name}」？`)) return;
     onRemoveGuide(guide.id);
-    if (guide.shortId) await removeStoredSubscription(guide.shortId);
+    dropNameDraft(guide.id);
+    if (guide.shortId) {
+      await removeStoredSubscription(guide.shortId);
+      // 服务端记录已删除，同步移除服务端列表里的同一条，避免它以只读卡片“复活”
+      setServerItems((current) => current.filter((item) => item.id !== guide.shortId));
+    }
   };
 
-  const copy = async (guide: Guide) => {
-    if (!guide.shortId || !publishOrigin) return;
-    const link = subscriptionLink(publishOrigin, guide.shortId);
+  const copyLink = async (key: string, shortId: string) => {
+    if (!shortId || !publishOrigin) return;
+    const link = subscriptionLink(publishOrigin, shortId);
     try {
       await navigator.clipboard.writeText(link);
-      setCopiedId(guide.id);
-      window.setTimeout(() => setCopiedId((current) => (current === guide.id ? "" : current)), 1500);
+      setCopiedId(key);
+      window.setTimeout(() => setCopiedId((current) => (current === key ? "" : current)), 1500);
     } catch {
       window.prompt("自动复制失败，请手动复制链接：", link);
     }
+  };
+
+  /**
+   * 本地订阅改名：先更新本地 guide 名称；已生成链接的再 PATCH 服务端定义与 payload，
+   * 订阅链接与站点保持不变。PATCH 失败时保留本地名字并提示，点「更新」会再写入一次。
+   */
+  const saveName = async (guide: Guide) => {
+    const name = nameDraft(guide.id, guide.name).trim();
+    if (!name || name === guide.name) return;
+    setSavingNameId(guide.id);
+    let savedName = name;
+    let failure = "";
+    if (guide.shortId) {
+      try {
+        savedName = (await renameStoredSubscription(guide.shortId, name)).name;
+      } catch (err) {
+        failure = `名称已保存到本地，但同步服务端失败：${
+          err instanceof Error ? err.message : String(err)
+        }。点「更新」可重新写入。`;
+      }
+    }
+    onUpdateGuide({ ...guide, name: savedName });
+    dropNameDraft(guide.id);
+    setError(failure);
+    setSavingNameId("");
+  };
+
+  /**
+   * 服务端条目改名：PATCH 写回后同步列表显示，订阅链接与站点不变。
+   * 这类条目不经过父组件的 guides，只更新本地的服务端摘要。
+   */
+  const saveServerName = async (item: StoredSubscriptionSummary) => {
+    const name = nameDraft(item.id, item.name).trim();
+    if (!name || name === item.name) return;
+    setSavingNameId(item.id);
+    try {
+      const saved = await renameStoredSubscription(item.id, name);
+      setServerItems((current) =>
+        current.map((entry) =>
+          entry.id === item.id ? { ...entry, name: saved.name, updatedAt: saved.updatedAt } : entry,
+        ),
+      );
+      dropNameDraft(item.id);
+      setError("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingNameId("");
+    }
+  };
+
+  const removeServerItem = async (item: StoredSubscriptionSummary) => {
+    if (!window.confirm(`删除订阅「${item.name}」？删除后这条订阅链接立即失效。`)) return;
+    await removeStoredSubscription(item.id);
+    setServerItems((current) => current.filter((entry) => entry.id !== item.id));
+    dropNameDraft(item.id);
   };
 
   const download = (guide: Guide) => {
@@ -229,6 +358,12 @@ export default function SubscriptionBoard({
   };
 
   const hasLegacy = guides.some((guide) => !guide.shortId);
+
+  // 与浏览器本地记录按短 id 合并：本地有站点映射的照旧可更新/编辑站点，
+  // 只在服务端存在的条目追加在同一列表末尾，避免出现第二份订阅列表
+  const localShortIds = new Set(guides.map((guide) => guide.shortId).filter((id) => id !== ""));
+  const serverOnly = serverItems.filter((item) => !localShortIds.has(item.id));
+  const totalCount = guides.length + serverOnly.length;
 
   return (
     <div className="stack">
@@ -320,12 +455,12 @@ export default function SubscriptionBoard({
         <div className="section-head">
           <div>
             <h3>订阅列表</h3>
-            <p className="section-sub">{guides.length} 条</p>
+            <p className="section-sub">{totalCount} 条</p>
           </div>
         </div>
 
-        {guides.length === 0 ? (
-          <p className="muted small">还没有订阅。</p>
+        {totalCount === 0 ? (
+          <p className="muted small">{serverLoading ? "正在读取服务端订阅…" : "还没有订阅。"}</p>
         ) : (
           <div className="sub-list">
             {guides.map((guide) => {
@@ -337,14 +472,33 @@ export default function SubscriptionBoard({
               return (
                 <article className="sub-card" key={guide.id}>
                   <div className="sub-head">
-                    <strong className="sub-name" title={guide.name}>
-                      {guide.name}
-                    </strong>
+                    <input
+                      className="input sub-name-input"
+                      value={nameDraft(guide.id, guide.name)}
+                      maxLength={100}
+                      aria-label={`订阅名称：${guide.name}`}
+                      onChange={(event) => editName(guide.id, event.target.value)}
+                      onBlur={() => dropEmptyDraft(guide.id)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          void saveName(guide);
+                        }
+                      }}
+                    />
                     <div className="sub-actions">
+                      <button
+                        className={nameChanged(guide.id, guide.name) ? "btn is-dirty sm" : "btn sm"}
+                        type="button"
+                        disabled={savingNameId === guide.id || !nameChanged(guide.id, guide.name)}
+                        onClick={() => void saveName(guide)}
+                      >
+                        {savingNameId === guide.id ? "保存中…" : "保存"}
+                      </button>
                       <button
                         className="btn sm"
                         type="button"
-                        disabled={busyId === guide.id || list.length === 0}
+                        disabled={busyId === guide.id || savingNameId === guide.id || list.length === 0}
                         onClick={() => sync(guide)}
                       >
                         {busyId === guide.id ? "处理中…" : guide.shortId ? "更新" : "生成链接"}
@@ -406,7 +560,9 @@ export default function SubscriptionBoard({
                         <button
                           className={sitesChanged(guide) ? "btn is-dirty sm" : "btn sm"}
                           type="button"
-                          disabled={busyId === guide.id || !sitesChanged(guide)}
+                          disabled={
+                            busyId === guide.id || savingNameId === guide.id || !sitesChanged(guide)
+                          }
                           onClick={() => saveSites(guide)}
                         >
                           {busyId === guide.id ? "保存中…" : "保存站点"}
@@ -431,7 +587,11 @@ export default function SubscriptionBoard({
                         value={link}
                         onFocus={(event) => event.currentTarget.select()}
                       />
-                      <button className="btn accent sm" type="button" onClick={() => copy(guide)}>
+                      <button
+                        className="btn accent sm"
+                        type="button"
+                        onClick={() => void copyLink(guide.id, guide.shortId)}
+                      >
                         {copiedId === guide.id ? "已复制" : "复制"}
                       </button>
                       <button className="btn sm" type="button" onClick={() => download(guide)}>
@@ -447,6 +607,76 @@ export default function SubscriptionBoard({
                       <summary>预览 JSON</summary>
                       <pre className="json">{JSON.stringify(buildSubscription(guide, sites, publishOrigin, jarUrl), null, 2)}</pre>
                     </details>
+                  ) : null}
+                </article>
+              );
+            })}
+
+            {/* 只在服务端、浏览器里没有站点映射的订阅：名称可改、链接可复制、可删除，但无法更新内容 */}
+            {serverOnly.map((item) => {
+              const draft = nameDraft(item.id, item.name);
+              const dirty = nameChanged(item.id, item.name);
+              return (
+                <article className="sub-card" key={item.id}>
+                  <div className="sub-head">
+                    <input
+                      className="input sub-name-input"
+                      value={draft}
+                      maxLength={100}
+                      aria-label={`订阅名称：${item.name}`}
+                      onChange={(event) => editName(item.id, event.target.value)}
+                      onBlur={() => dropEmptyDraft(item.id)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          void saveServerName(item);
+                        }
+                      }}
+                    />
+                    <div className="sub-actions">
+                      <button
+                        className={dirty ? "btn is-dirty sm" : "btn sm"}
+                        type="button"
+                        disabled={!dirty || savingNameId === item.id}
+                        onClick={() => void saveServerName(item)}
+                      >
+                        {savingNameId === item.id ? "保存中…" : "保存"}
+                      </button>
+                      <button
+                        className="btn sm danger"
+                        type="button"
+                        onClick={() => void removeServerItem(item)}
+                      >
+                        删除
+                      </button>
+                    </div>
+                    <div className="sub-meta">
+                      <span className="badge warn">站点映射缺失</span>
+                      <span className="badge">{item.siteCount} 个站点</span>
+                      <span className="badge">更新于 {formatTime(item.updatedAt)}</span>
+                    </div>
+                  </div>
+
+                  <p className="muted small">
+                    浏览器里没有这份订阅的站点映射，无法更新内容或编辑站点；导入包含该订阅的备份后才能更新。
+                  </p>
+
+                  {publishOrigin ? (
+                    <div className="link-row">
+                      <input
+                        className="input mono"
+                        readOnly
+                        value={subscriptionLink(publishOrigin, item.id)}
+                        onFocus={(event) => event.currentTarget.select()}
+                      />
+                      <button
+                        className="btn accent sm"
+                        type="button"
+                        onClick={() => void copyLink(item.id, item.id)}
+                      >
+                        {copiedId === item.id ? "已复制" : "复制"}
+                      </button>
+                    </div>
                   ) : null}
                 </article>
               );

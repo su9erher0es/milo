@@ -1,5 +1,10 @@
 import { ORIGIN_TOKEN } from "@/lib/sub";
-import { deleteSubscription, getSubscription, type StoredSubscription } from "@/lib/sub-store";
+import {
+  deleteSubscription,
+  getSubscription,
+  renameSubscription,
+  type StoredSubscription,
+} from "@/lib/sub-store";
 
 const TEXT_HEADERS = {
   "content-type": "text/plain; charset=utf-8",
@@ -50,6 +55,43 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
       "access-control-allow-origin": "*",
     },
   });
+}
+
+type RenameBody = { name?: unknown };
+
+/**
+ * 修改订阅名称：只改定义与 payload 里的 name，
+ * 短 id、订阅链接和站点内容保持不变。鉴权沿用订阅管理接口（由 proxy 统一校验会话）。
+ */
+export async function PATCH(request: Request, { params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  if (!/^[a-z0-9]{4,32}$/.test(id)) {
+    return Response.json({ error: "订阅 id 无效" }, { status: 400 });
+  }
+
+  let body: RenameBody;
+  try {
+    body = (await request.json()) as RenameBody;
+  } catch {
+    return Response.json({ error: "请求格式错误" }, { status: 400 });
+  }
+
+  const name = typeof body.name === "string" ? body.name.trim() : "";
+  if (!name) return Response.json({ error: "缺少订阅名称" }, { status: 400 });
+  if (name.length > 100) {
+    return Response.json({ error: "订阅名称不能超过 100 个字符" }, { status: 400 });
+  }
+
+  try {
+    const item = await renameSubscription(id, name);
+    if (!item) return Response.json({ error: "订阅不存在" }, { status: 404 });
+    return Response.json({ item });
+  } catch (error) {
+    return Response.json(
+      { error: `保存失败：${error instanceof Error ? error.message : String(error)}` },
+      { status: 500 },
+    );
+  }
 }
 
 export async function DELETE(_request: Request, { params }: { params: Promise<{ id: string }> }) {

@@ -2,9 +2,11 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
+import AccessPasswordCard from "@/components/AccessPasswordCard";
 import BackupPanel from "@/components/BackupPanel";
 import AuthControls from "@/components/AuthControls";
 import CategoryWorkspace from "@/components/CategoryWorkspace";
+import LocalCacheCard from "@/components/LocalCacheCard";
 import SiteList from "@/components/SiteList";
 import SubscriptionBoard from "@/components/SubscriptionBoard";
 import { emptyStore, loadStore, saveStore } from "@/lib/storage";
@@ -18,8 +20,14 @@ export default function HomePage() {
 
   useEffect(() => {
     const loaded = loadStore();
-    setStore(loaded);
-    setSelectedSiteId(loaded.sites[0]?.id ?? "");
+    // 上一版曾把服务端条目写成以 server- 开头的本地占位订阅；
+    // 现在服务端条目统一由订阅列表按短 id 合并展示，清掉这些重复记录
+    const guides = loaded.guides.filter(
+      (guide) => !(guide.id.startsWith("server-") && guide.siteIds.length === 0),
+    );
+    const next = guides.length === loaded.guides.length ? loaded : { ...loaded, guides };
+    setStore(next);
+    setSelectedSiteId(next.sites[0]?.id ?? "");
     setReady(true);
   }, []);
 
@@ -126,10 +134,10 @@ export default function HomePage() {
         <div className="header-right">
           <span className="pill">纯本地运行</span>
           <span className="pill mono">{origin || "…"}</span>
-          <AuthControls />
           <Link className="btn" href="/help">
             帮助
           </Link>
+          <AuthControls />
         </div>
       </header>
 
@@ -170,15 +178,17 @@ export default function HomePage() {
                 onUpdateGuide={updateGuide}
                 onRemoveGuide={removeGuide}
               />
+              <AccessPasswordCard />
               <BackupPanel store={store} onRestore={restoreStore} />
+              <LocalCacheCard />
             </div>
           </aside>
         </div>
       )}
 
       <footer className="footer">
-        所有配置只保存在本机：站点和分类在浏览器里，订阅在项目目录的{" "}
-        <code>data/subscriptions.json</code>，不会上传到任何服务器。
+        配置只保存在你自己运行的 Milo 里：站点和分类在浏览器中，订阅在服务端数据目录的{" "}
+        <code>data/subscriptions.json</code>，不会上传到任何第三方服务器。
       </footer>
     </div>
   );

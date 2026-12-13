@@ -152,9 +152,9 @@ async function requestUpstream(url: string): Promise<Response> {
  * 未启用口令时保持原有内网无鉴权行为；启用后必须携带有效会话 Cookie。
  */
 async function requireSession(request: NextRequest): Promise<Response | null> {
-  if (!authEnabled()) return null;
+  if (!(await authEnabled())) return null;
   const token = request.cookies.get(SESSION_COOKIE)?.value ?? "";
-  const info = token ? readSessionToken(token) : null;
+  const info = token ? await readSessionToken(token) : null;
   if (info && (await sessionAlive(info.sid))) return null;
   return Response.json(
     { ok: false, status: 401, text: "", error: "未登录或会话已过期" },

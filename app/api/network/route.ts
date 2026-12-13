@@ -7,7 +7,7 @@ import os from "node:os";
 const SKIP_INTERFACE =
   /vEthernet|Hyper-V|WSL|VirtualBox|VMware|Tailscale|Loopback|Bluetooth|docker|podman|br-|veth|virbr|vnet|tun|tap|wg|zt|cali|flannel|cni|kube/i;
 
-export function score(address: string): number {
+function score(address: string): number {
   if (address.startsWith("192.168.")) return 0;
   if (address.startsWith("10.")) return 1;
   // 仅 172.16.0.0/12（第二段 16-31）属于私有网段，优先展示

@@ -25,8 +25,8 @@ function isSubscriptionRead(request: NextRequest): boolean {
 }
 
 export async function proxy(request: NextRequest) {
-  // 未配置口令时保持原来的无鉴权行为
-  if (!authEnabled()) return NextResponse.next();
+  // 未启用口令时保持原来的无鉴权行为（环境变量与界面设置都没开）
+  if (!(await authEnabled())) return NextResponse.next();
 
   const { pathname } = request.nextUrl;
   if (pathname.startsWith("/_next/")) return NextResponse.next();
@@ -36,7 +36,7 @@ export async function proxy(request: NextRequest) {
   if (isSubscriptionRead(request)) return NextResponse.next();
 
   const token = request.cookies.get(SESSION_COOKIE)?.value ?? "";
-  const info = token ? readSessionToken(token) : null;
+  const info = token ? await readSessionToken(token) : null;
   if (info && (await sessionAlive(info.sid))) return NextResponse.next();
 
   if (pathname.startsWith("/api/")) {

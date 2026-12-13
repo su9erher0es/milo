@@ -60,7 +60,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** 登录：校验访问口令，成功后写入 HttpOnly 会话 Cookie */
 export async function POST(request: NextRequest) {
-  if (!authEnabled()) {
+  if (!(await authEnabled())) {
     return Response.json({ error: "当前未启用访问口令" }, { status: 400, headers: NO_STORE });
   }
 
@@ -79,7 +79,7 @@ export async function POST(request: NextRequest) {
   }
 
   const password = typeof body.password === "string" ? body.password : "";
-  if (!passwordMatches(password)) {
+  if (!(await passwordMatches(password))) {
     const next = recordFailure(ip);
     // 失败越多延迟越长，降低暴力尝试速度；延迟值在 recordFailure 内与计数同步算好
     await sleep(next.delayMs);
@@ -91,7 +91,7 @@ export async function POST(request: NextRequest) {
 
   attempts.delete(ip);
   const sid = randomBytes(16).toString("hex");
-  const { token, expiresAt } = createSessionToken(sid);
+  const { token, expiresAt } = await createSessionToken(sid);
   try {
     await openSession(sid, expiresAt);
   } catch {
