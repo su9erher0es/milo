@@ -1,7 +1,10 @@
 import type { NextRequest } from "next/server";
 import { findAdapter } from "@/lib/adapters";
 import type { SiteAdapter } from "@/lib/adapters/types";
+import { SESSION_COOKIE, authEnabled, readSessionToken } from "@/lib/auth";
 import { buildMaccmsXml, looksLikeXml, parseMaccmsXml } from "@/lib/maccms-xml";
+import { sessionAlive } from "@/lib/session-store";
+import { isPublishedPayload } from "@/lib/sub-store";
 
 const USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
@@ -308,8 +311,32 @@ async function requestText(url: string): Promise<UpstreamResult> {
   };
 }
 
+/**
+ * 采集转发的访问控制（纵深防御，与 /api/proxy 同样的理由：不能只依赖根 proxy.ts）。
+ * 播放器无法登录，所以启用口令时额外放行「d 参数来自已保存订阅」的请求：
+ * 订阅内容本身已经是公开凭证，未命中白名单的 d 仍然需要有效会话，
+ * 避免把任意 URL 转发能力开放成公网 SSRF 入口。
+ */
+async function requirePlayerAccess(request: NextRequest, d: string): Promise<Response | null> {
+  if (!(await authEnabled())) return null;
+
+  const token = request.cookies.get(SESSION_COOKIE)?.value ?? "";
+  const info = token ? await readSessionToken(token) : null;
+  if (info && (await sessionAlive(info.sid))) return null;
+
+  if (d && (await isPublishedPayload(d))) return null;
+
+  return new Response(JSON.stringify({ error: "未登录或会话已过期" }), {
+    status: 401,
+    headers: { ...HEADERS, "content-type": "application/json; charset=utf-8" },
+  });
+}
+
 export async function GET(request: NextRequest) {
   const query = parseQuery(request);
+  const denied = await requirePlayerAccess(request, query.d);
+  if (denied) return denied;
+
   const payload = decodePayload(query.d || null);
   // 订阅里写入的期望格式优先；未声明时按上游响应自动识别
   const declared = payload?.format;

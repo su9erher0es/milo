@@ -22,7 +22,8 @@ services:
     volumes:
       # 命名卷：开箱即用，数据在 `docker volume inspect milo_milo-data` 所示路径
       - milo-data:/data
-      # 想直接看到文件就改用绑定挂载（需先 sudo mkdir -p ./data && sudo chown 1000:1000 ./data）：
+      # 想直接看到文件就改用绑定挂载（./data 不存在会自动创建，属主由入口脚本在启动时修正，
+      # 不需要 sudo mkdir / sudo chown；容器须以 root 启动，不要加 user: "1000:1000"）：
       # - ./data:/data
 
 volumes:

@@ -24,6 +24,16 @@ function isSubscriptionRead(request: NextRequest): boolean {
   return /^\/api\/sub\/[a-z0-9]{4,32}\.json$/.test(request.nextUrl.pathname);
 }
 
+/**
+ * 采集转发：播放器直接请求，无法登录。
+ * 这里不直接放行，而是交给路由校验「会话有效，或 d 参数来自已保存的订阅」：
+ * 订阅内容本身已经是公开的凭证，既不降低安全边界，也不会把任意 URL 代理能力公开。
+ */
+function isPlayerCollection(request: NextRequest): boolean {
+  if (request.method !== "GET" && request.method !== "HEAD") return false;
+  return request.nextUrl.pathname === "/api/maccms";
+}
+
 export async function proxy(request: NextRequest) {
   // 未启用口令时保持原来的无鉴权行为（环境变量与界面设置都没开）
   if (!(await authEnabled())) return NextResponse.next();
@@ -34,6 +44,7 @@ export async function proxy(request: NextRequest) {
     return NextResponse.next();
   }
   if (isSubscriptionRead(request)) return NextResponse.next();
+  if (isPlayerCollection(request)) return NextResponse.next();
 
   const token = request.cookies.get(SESSION_COOKIE)?.value ?? "";
   const info = token ? await readSessionToken(token) : null;

@@ -234,6 +234,12 @@ http://192.168.1.10:3000/api/sub/ab12cd34.json
 - 错误提示统一为「口令不正确」，不透露口令是否配置
 - 建议使用高强度随机口令；用环境变量时把 `.env` 权限设为 `chmod 600`
 
+启用口令后播放器怎么读分类：
+
+- 订阅 JSON（`/api/sub/<id>.json`）、`/spider.jar` 与订阅里的采集转发（`/api/maccms?d=...`）保持公开，影视仓 / 盒子不需要也无法登录
+- 采集转发只放行「已保存订阅里出现过的 `d` 参数」，其他 `d` 一律要登录：这样播放器能拿到分类，`/api/maccms` 也不会变成可转发任意地址的公开代理
+- 播放器里填的是订阅链接，站点接口地址由订阅 JSON 下发，一般不需要手动改；如果用的是自己另存的旧 JSON，重新在页面「更新」订阅即可拿到当前配置
+
 ### 备份与恢复
 
 右侧「备份与恢复」支持三种方式：
@@ -277,7 +283,7 @@ http://192.168.1.10:3000/api/sub/ab12cd34.json
 | `HOST` | `0.0.0.0` | 监听地址；改成 `127.0.0.1` 则只允许本机访问 |
 | `PORT` | `3000` | 监听端口 |
 | `MILO_DATA_DIR` | 项目内 `data/` | 订阅定义等数据的存放目录，启动时自动创建 |
-| `MILO_ACCESS_PASSWORD` | 空 | 访问口令；留空不鉴权，配置后页面需登录、管理接口需会话。优先级高于界面设置 |
+| `MILO_ACCESS_PASSWORD` | 空 | 访问口令；留空不鉴权。配置后页面与 /api/proxy、订阅管理、网络信息、口令设置需要登录；订阅 JSON、`/spider.jar` 和订阅里已发布的 `/api/maccms` 采集转发保持公开，播放器才能读到分类。优先级高于界面设置 |
 | `MILO_TRUSTED_PROXY_CIDRS` | 空 | 可信反代网段（逗号分隔 CIDR）。留空时不采信 `X-Forwarded-For`，登录限流按单一桶聚合，防止伪造该头绕过 |
 | `MILO_BLOCK_PRIVATE_TARGETS` | 空（关闭） | 设为 `1`/`true` 时，`/api/proxy` 拦截内网/回环/链路本地目标（含解析到这些网段的域名，以及重定向跳转到的目标），公网部署用于防 SSRF；内网 / NAS 采集场景保持关闭 |
 | `MILO_DEV_ORIGINS` | 空 | 仅开发模式：额外允许的访问来源（逗号分隔），一般不需要 |
@@ -292,7 +298,7 @@ cp .env.example .env
 
 ### Docker 部署（推荐）
 
-仓库自带 `Dockerfile`、`.dockerignore`、`docker-compose.yml`。镜像里已包含生产构建产物与依赖，服务器上不需要安装 Node.js。容器内固定监听 3000、数据目录为 `/data`。
+仓库自带 `Dockerfile`、`docker-entrypoint.sh`、`.dockerignore`、`docker-compose.yml`。镜像里已包含生产构建产物与依赖，服务器上不需要安装 Node.js。容器内固定监听 3000、数据目录为 `/data`。容器以 root 启动，入口脚本修正 `/data` 属主后降权到 `node` 运行。
 
 #### 1. 安装 Docker
 
@@ -340,7 +346,11 @@ docker compose logs -f
 
 #### 4. 数据与备份
 
-默认用命名卷 `milo_milo-data` 保存 `subscriptions.json` 与 `auth-sessions.json`：
+容器以 root 启动，入口脚本 `docker-entrypoint.sh` 会先 `mkdir -p /data`、把 `/data` 属主改成 `node:node`，再用 `setpriv` 降权到 node 执行 `server.js`。所以绑定挂载宿主机目录时**不再需要**手动 `sudo mkdir` 或 `sudo chown`。
+
+两种存放方式任选其一。
+
+**A. 命名卷（默认，开箱即用）**：数据在 Docker 管理的卷 `milo_milo-data` 里，路径由 `docker volume inspect` 查。
 
 ```bash
 docker volume inspect milo_milo-data --format '{{ .Mountpoint }}'
@@ -350,16 +360,36 @@ docker run --rm -v milo_milo-data:/data -v "$PWD":/backup alpine \
   tar -czf /backup/milo-data-$(date +%F).tar.gz -C /data .
 ```
 
-想直接在宿主机目录里看到这些文件，把 `docker-compose.yml` 的卷改成绑定挂载（容器以 uid 1000 的 `node` 用户运行，目录属主必须匹配）：
+**B. 绑定挂载（想直接在宿主机目录里看到 `subscriptions.json` 等文件）**：把 `docker-compose.yml` 改成：
 
 ```yaml
+services:
+  milo:
+    build: .
+    image: milo:latest
+    container_name: milo
+    restart: unless-stopped
+    # 入口脚本要以 root 启动才能修正 /data 属主，之后自动降权到 node 运行
+    user: "0:0"
+    ports:
+      - "${PORT:-3000}:3000"
+    environment:
+      MILO_ACCESS_PASSWORD: ${MILO_ACCESS_PASSWORD:-}
     volumes:
       - ./data:/data
 ```
 
 ```bash
-mkdir -p ./data && sudo chown 1000:1000 ./data
+docker compose up -d --build   # ./data 不存在会自动创建，属主由容器启动时修正
 ```
+
+注意：
+
+- 不要改成 `user: "1000:1000"`：容器以非 root 启动时入口脚本拿不到改属主的权限，会直接执行 `server.js`，那时宿主机目录仍须自己 `sudo mkdir -p ./data && sudo chown 1000:1000 ./data`。
+- 容器内进程最终仍以 uid 1000（`node`）运行，宿主机目录里生成的文件属主也是 1000。
+- 每次启动都会 `chown -R` 一次 `/data`，目录里只有几个 JSON 文件，开销可以忽略。
+
+怎么选：想直接在宿主机看到数据文件（用 `rsync` / `tar` 备份，或接入已有的备份体系）→ 绑定挂载；不想关心宿主机路径与属主、单机部署图省事 → 命名卷（默认）。
 
 #### 5. 反向代理
 
@@ -406,7 +436,70 @@ docker pull su9erher0es/milo:latest
 docker compose -f docker-compose.prod.yml up -d
 ```
 
-容器只跑 Next 的 standalone 产物（`node server.js`），只带追踪到的最小依赖，不会执行 `next dev` 或构建；本机 `npm start`（`scripts/serve.mjs` + `next start`）不受影响。README 会随 `/help` 的追踪规则一起进入 standalone，容器内帮助页也能正常显示。
+容器只跑 Next 的 standalone 产物（入口脚本降权后执行 `node server.js`），只带追踪到的最小依赖，不会执行 `next dev` 或构建；本机 `npm start`（`scripts/serve.mjs` + `next start`）不受影响。README 会随 `/help` 的追踪规则一起进入 standalone，容器内帮助页也能正常显示。
+
+### 用 Docker Hub 镜像快速部署
+
+镜像已发布到 Docker Hub：[su9erher0es/milo](https://hub.docker.com/r/su9erher0es/milo)。主标签是 `su9erher0es/milo:latest`，同时提供日期标签（如 `su9erher0es/milo:2026.12.13`），需要固定版本时可以改用日期标签。
+
+直接运行容器，并把宿主机目录挂载到容器的 `/data`：
+
+```bash
+docker run -d --name milo \
+  -p 3000:3000 \
+  -v /你的数据目录:/data \
+  su9erher0es/milo:latest
+```
+
+宿主机目录不存在也可以直接挂载：容器启动时入口脚本会创建 `/data` 并把属主改成 `node:node`，再降权运行，不需要 `sudo mkdir` 或 `sudo chown`。前提是容器以 root 启动（默认即如此），不要加 `--user`。
+
+`/data` 是容器内的数据目录，存 `subscriptions.json`（订阅定义与内容）、`auth.json`（界面设置的访问口令哈希与会话签名密钥）、`auth-sessions.json`（登录会话登记）。这些数据都在 `/data` 下，必须挂载宿主机目录，否则重建容器后订阅与口令会丢失。
+
+可选环境变量用 `-e` 传入：
+
+| 变量 | 说明 |
+| --- | --- |
+| `MILO_ACCESS_PASSWORD` | 访问口令，优先级高于界面设置；配置后页面需要登录 |
+| `MILO_DATA_DIR` | 数据目录，容器内默认 `/data`，一般不需要修改 |
+| `HOST` | 监听地址，容器内默认 `0.0.0.0` |
+| `PORT` | 监听端口，默认 `3000` |
+| `MILO_DEV_ORIGINS` | 仅开发模式使用的额外允许来源，一般不需要 |
+
+例如同时设置访问口令：
+
+```bash
+docker run -d --name milo \
+  -p 3000:3000 \
+  -e MILO_ACCESS_PASSWORD=你的口令 \
+  -v /你的数据目录:/data \
+  su9erher0es/milo:latest
+```
+
+更新镜像后重建容器即可，数据目录保持不变：
+
+```bash
+docker pull su9erher0es/milo:latest
+docker rm -f milo
+docker run -d --name milo \
+  -p 3000:3000 \
+  -v /你的数据目录:/data \
+  su9erher0es/milo:latest
+```
+
+网络注意：默认 bridge 模式下，`/api/network` 返回的是容器内网地址（如 `172.17.0.2`）。如果从宿主机用 `localhost` / `127.0.0.1` 打开页面，生成的订阅链接会带容器内网地址，电视盒子访问不到。应改用宿主机的局域网 IP 打开页面（例如 `http://192.168.1.10:3000`），或改用 `--network host` 启动容器：
+
+```bash
+docker run -d --name milo --network host \
+  -v /你的数据目录:/data \
+  su9erher0es/milo:latest
+```
+
+部署后可以简单验证：
+
+- 打开 `http://<地址>:3000/`，能加载工作台
+- 打开 `http://<地址>:3000/help`，能显示本 README
+- 打开 `http://<地址>:3000/spider.jar`，能下载 jar
+- 查看宿主机的数据目录，使用后应生成 `subscriptions.json` 等文件；启用界面口令后还会出现 `auth.json`
 
 ### Ubuntu 部署（直接跑 Node）
 
@@ -527,7 +620,7 @@ server {
 | --- | --- |
 | `/`、`/help` | 工作台与帮助页 |
 | `/api/proxy` | 抓取转发通道 |
-| `/api/maccms` | 订阅转发与分类规则改写 |
+| `/api/maccms`（`d` 不在任何已保存订阅里时） | 订阅转发与分类规则改写；播放器用的 `d` 来自订阅，见下方「保持公开」 |
 | `/api/network` | 局域网 IP 检测 |
 | `GET /api/sub`、`POST /api/sub` | 订阅列表、创建 / 更新 |
 | `PATCH /api/sub/<id>`、`DELETE /api/sub/<id>` | 订阅改名、删除订阅 |
@@ -539,11 +632,13 @@ server {
 | 路径 | 说明 |
 | --- | --- |
 | `GET /api/sub/<id>.json` | 订阅读取，播放器直接拉取 |
+| `GET /api/maccms?d=<订阅里的站点参数>` | 采集转发与分类规则改写；只放行已保存订阅里出现过的 `d`，任意 URL 仍然需要登录 |
 | `/spider.jar` | 播放器 jar |
 | `/login`、`/api/auth/login`、`/api/auth/logout`、`/api/auth/status` | 登录、退出与状态 |
 | `/favicon.ico`、`/icon*.png`、`/icon.svg`、`/apple-touch-icon.png` | 页面图标 |
 
 - 订阅链接本身就是凭证：拿到链接即可读取订阅，请像口令一样保密，不要发到公开群组；泄露后删除该订阅并重新生成。
+- 采集转发按「`d` 参数是否来自已保存的订阅」放行：播放器不需要登录也能拿到分类，而未命中白名单的 `d` 仍然需要会话，`/api/maccms` 不会变成可转发任意地址的公开代理。
 
 ### 部署注意事项
 
@@ -619,6 +714,16 @@ Milo 的转发层（`/api/maccms`）按苹果CMS v10 官方采集接口 `api.php
 - 是否被目标站点限制访问
 
 如果接口正常但播放列表为空，可以逐行点「检测」看第一页是否有数据；父分类没有直属数据时显示为空是正常现象。
+
+### 启用访问口令后，播放器里没有分类
+
+表现为浏览器里一切正常，但影视仓 / TVBox 加载订阅后站点分类是空的。原因是播放器请求采集接口（`/api/maccms?d=...`）时不会带登录 Cookie，被访问口令拦成了 401。
+
+当前版本已处理：订阅 JSON、`/spider.jar` 和订阅里的采集转发保持公开，管理面（页面、订阅管理、代理、网络信息、口令设置）仍然需要登录。排查时可以这样确认：
+
+1. 复制订阅链接，在浏览器里打开，确认 `sites[].api` 形如 `https://<地址>/api/maccms?d=...`
+2. 把 `&ac=list` 拼到该地址后面直接访问：应返回 `{"code":1,...}` 并带 `class` 数组，而不是 `{"error":"未登录或会话已过期"}` 或登录页 HTML
+3. 如果第 2 步返回 401，说明镜像还是旧版本：重新构建 / 拉取新镜像后重启容器；返回 404 或 410 则订阅已失效，在页面「更新」或「生成链接」
 
 ### 抓取超时
 
@@ -721,6 +826,8 @@ sudo chown -R milo:milo /opt/milo/data
 - 帮助页支持标题、列表、表格、代码块、引用与标题锚点；表格可横向滚动，窄屏不撑破布局
 - README 补充当前能力说明：退出按钮、访问口令开关、隐藏空分类、父子分类标识、清除本地缓存、服务端订阅列表与订阅改名
 - 帮助页读取 README 的规则加入 Next 文件追踪，Docker standalone 部署下同样可用
+- 修复：启用访问口令后，播放器请求 `/api/maccms` 被拦成 401、订阅加载后没有分类。现在按「`d` 参数是否来自已保存订阅」放行采集转发，管理面继续要求登录；已有订阅无需改动
+- 新增容器入口脚本 `docker-entrypoint.sh`：以 root 启动时自动修正 `/data` 属主再降权到 `node` 运行，`./data:/data` 绑定挂载不再需要手动 `sudo mkdir` / `sudo chown`
 
 ### 更早版本
 
@@ -752,6 +859,7 @@ scripts/serve.mjs    跨平台启动器（读取 .env、决定 HOST / PORT / 数
 start.sh             生产模式启动脚本（Linux / macOS）
 start.cmd dev.cmd    Windows 启动脚本
 Dockerfile           生产镜像（多阶段构建）
+docker-entrypoint.sh 容器入口：修正 /data 属主后降权到 node 运行
 docker-compose.yml   容器编排（端口 / 口令 / 数据卷）
 docker-compose.prod.yml  用 Docker Hub 发布镜像部署（服务器无源码）
 .dockerignore        构建上下文忽略项

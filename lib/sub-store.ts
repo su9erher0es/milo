@@ -95,6 +95,65 @@ export async function listSubscriptions(): Promise<StoredSubscriptionSummary[]> 
   }));
 }
 
+/** d 参数规范形式：base64 与 base64url、带不带末尾 = 都视作同一个值 */
+function canonicalPayload(value: string): string {
+  return value
+    .trim()
+    .replace(/-/g, "+")
+    .replace(/_/g, "/")
+    .replace(/=+$/, "");
+}
+
+/** 收集单份订阅内容里所有站点接口的 d 参数，坏数据跳过，不影响其余记录 */
+function collectPayloads(json: string, into: Set<string>): void {
+  try {
+    const parsed = JSON.parse(json) as { sites?: unknown } | null;
+    const sites = parsed && Array.isArray(parsed.sites) ? parsed.sites : [];
+    for (const raw of sites) {
+      if (!raw || typeof raw !== "object") continue;
+      const api = (raw as { api?: unknown }).api;
+      if (typeof api !== "string") continue;
+      const match = /[?&]d=([A-Za-z0-9_+/=-]+)/.exec(api);
+      if (!match) continue;
+      const value = canonicalPayload(match[1]);
+      if (value) into.add(value);
+    }
+  } catch {
+    // 内容不是合法 JSON 时跳过
+  }
+}
+
+let payloadCache: { stamp: string; payloads: Set<string> } | null = null;
+
+/**
+ * 已保存订阅里出现过的全部 d 参数。
+ * 播放器每次分类请求都会走这里，文件没变（mtime + size 相同）时直接复用上次结果。
+ */
+export async function publishedPayloads(): Promise<Set<string>> {
+  let stamp = "";
+  try {
+    const stat = await fs.stat(subscriptionsFile());
+    stamp = `${stat.mtimeMs}:${stat.size}`;
+  } catch {
+    payloadCache = null;
+    return new Set();
+  }
+  if (payloadCache && payloadCache.stamp === stamp) return payloadCache.payloads;
+
+  const store = await readStore();
+  const payloads = new Set<string>();
+  for (const item of Object.values(store.items)) collectPayloads(item.json, payloads);
+  payloadCache = { stamp, payloads };
+  return payloads;
+}
+
+/** 该 d 参数是否来自已保存的订阅（启用口令后播放器凭订阅内容本身访问采集转发） */
+export async function isPublishedPayload(raw: string): Promise<boolean> {
+  const key = canonicalPayload(raw);
+  if (!key) return false;
+  return (await publishedPayloads()).has(key);
+}
+
 /**
  * 修改订阅名称：同时改写定义里的 name 与 payload 里的 name，
  * 短 id、链接和 sites 等其余内容原样保留。返回更新后的摘要。

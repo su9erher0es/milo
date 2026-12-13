@@ -7,9 +7,13 @@ cache
 .gitignore
 .screenshots
 .trae
-.env
-.env.local
+.env*
 *.log
+subscriptions.json
+auth.json
+auth-sessions.json
+*.zip
+*.bak
 *.tsbuildinfo
 next-env.d.ts
 dev.cmd
