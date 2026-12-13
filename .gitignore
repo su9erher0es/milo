@@ -2,9 +2,13 @@ node_modules
 .next
 out
 data
+cache
+.trae/attachments
 *.log
-.env
-.env.local
+.env*
+!.env.example
+*.zip
+*.bak
 .DS_Store
 next-env.d.ts
 *.tsbuildinfo
