@@ -28,7 +28,7 @@ export default function HelpPage() {
       <header className="app-header">
         <div className="brand">
           <img className="brand-mark" src="/icon.svg" alt="觅络 Milo" width={36} height={36} />
-          <div>
+          <div className="brand-text">
             <div className="brand-name">觅络 Milo</div>
             <div className="brand-sub">使用手册 · 从添加站点到电视盒子播放</div>
           </div>

@@ -126,7 +126,7 @@ export default function HomePage() {
       <header className="app-header">
         <div className="brand">
           <img className="brand-mark" src="/icon.svg" alt="觅络 Milo" width={36} height={36} />
-          <div>
+          <div className="brand-text">
             <div className="brand-name">觅络 Milo</div>
             <div className="brand-sub">采集资源站接口 · 自定义分类菜单 · 生成影视仓订阅</div>
           </div>
